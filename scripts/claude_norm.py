@@ -1,0 +1,129 @@
+"""Passe Claude à la demande sur la normalisation d'un livre (jamais automatique).
+
+1. export : écrit output/<id>/norm/pour_claude.tsv (n° de segment, texte d'origine, texte actuel :
+   M2M100 corrigé par vos décisions). On demande alors à Claude, dans une session Claude Code :
+   « fais une passe de normalisation sur <id> ».
+2. Claude relit ce fichier et écrit ses propositions dans output/<id>/norm/claude_propositions.tsv
+   (seg_id, proposition, remarque), seulement pour les segments qu'il changerait.
+3. import : vérifie ces propositions et les range dans output/<id>/norm/claude.jsonl.
+4. Vous les tranchez dans l'interface habituelle, ouverte par le tableau de bord (« Passe Claude ») ou par
+   .venv/bin/python scripts/decide_norm.py --id <id> --passe claude
+   Rien n'entre dans la TEI sans votre décision ; elles y sont reportées par « Livre terminé ».
+
+Les décisions de cette passe portent "passe": "claude" dans norm/decisions.jsonl ; la TEI prend la
+dernière décision de chaque segment, toutes passes confondues.
+
+Demandes : le bouton « demander une passe Claude » du tableau de bord fait l'export et note le livre
+dans data/passes_claude.tsv ; il suffit ensuite de dire à Claude « fais les passes Claude demandées »
+(liste : claude_norm.py demandes). L'import retire le livre de la liste.
+
+Usage : .venv/bin/python scripts/claude_norm.py export --id coppiedeslettres00sixt
+        .venv/bin/python scripts/claude_norm.py import --id coppiedeslettres00sixt
+        .venv/bin/python scripts/claude_norm.py demandes
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime
+import json
+from pathlib import Path
+
+from fichiers import read_jsonl
+from memory import last_decisions
+
+from chemins import OUTPUT, DATA
+REQUESTS = DATA / "passes_claude.tsv"  # passes demandées depuis le tableau de bord (doc_id, date)
+
+
+def requests() -> dict[str, str]:
+    if not REQUESTS.exists():
+        return {}
+    out = {}
+    for line in REQUESTS.read_text(encoding="utf-8").splitlines()[1:]:
+        parts = line.split("\t")
+        if parts[0].strip():
+            out[parts[0].strip()] = parts[1].strip() if len(parts) > 1 else ""
+    return out
+
+
+def set_request(doc_id: str, on: bool):
+    reqs = requests()
+    if on:
+        reqs.setdefault(doc_id, f"{datetime.datetime.now():%Y-%m-%d %H:%M}")
+    else:
+        reqs.pop(doc_id, None)
+    tmp = REQUESTS.with_suffix(".part")
+    tmp.write_text("doc_id\tdemande\n" + "".join(f"{d}\t{t}\n" for d, t in reqs.items()), encoding="utf-8")
+    tmp.replace(REQUESTS)
+
+
+def current_text(doc_id: str) -> list[dict]:
+    """Segments du livre avec leur texte actuel : dernière décision (toutes passes), sinon M2M100."""
+    norm = OUTPUT / doc_id / "norm"
+    dec = last_decisions(norm / "decisions.jsonl")
+    out = []
+    for d in read_jsonl(norm / "qwen.jsonl"):
+        cur = dec[d["orig"]]["text"] if d["orig"] in dec else d["reg"]
+        out.append({"seg_id": d["seg_id"], "orig": d["orig"], "actuel": cur})
+    return out
+
+
+def export(doc_id: str) -> Path:
+    path = OUTPUT / doc_id / "norm" / "pour_claude.tsv"
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        w.writerow(["seg_id", "origine", "actuel"])
+        for s in current_text(doc_id):
+            w.writerow([s["seg_id"], s["orig"].replace("\t", " "), s["actuel"].replace("\t", " ")])
+    return path
+
+
+def import_(doc_id: str) -> tuple[int, list[str]]:
+    norm = OUTPUT / doc_id / "norm"
+    segs = {s["seg_id"]: s for s in current_text(doc_id)}
+    out, problems = [], []
+    with (norm / "claude_propositions.tsv").open(encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            sid, prop = (row.get("seg_id") or "").strip(), " ".join((row.get("proposition") or "").split())
+            if sid not in segs:
+                problems.append(f"{sid} : segment inconnu")
+                continue
+            s = segs[sid]
+            if not prop or prop == s["actuel"]:
+                continue
+            out.append({"seg_id": sid, "orig": s["orig"], "base": s["actuel"], "proposal": prop,
+                        "note": (row.get("remarque") or "").strip()})
+    tmp = norm / "claude.jsonl.part"
+    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in out), encoding="utf-8")
+    tmp.replace(norm / "claude.jsonl")
+    set_request(doc_id, False)
+    from decide_norm import write_etat  # pastille « Cl n » du tableau de bord à jour tout de suite
+    from memory import Memory
+    from decide_norm import norm_pairs
+    write_etat(doc_id, Memory("*/norm/decisions.jsonl", "norm", norm_pairs))
+    return len(out), problems
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", choices=["export", "import", "demandes"])
+    ap.add_argument("--id")
+    args = ap.parse_args()
+    if args.action == "demandes":
+        for d, t in requests().items():
+            print(f"{d}\tdemandée le {t}")
+        return
+    if not args.id:
+        ap.error("--id est requis pour export et import")
+    if args.action == "export":
+        print(f"segments à relire -> {export(args.id)}")
+    else:
+        n, problems = import_(args.id)
+        print(f"{n} propositions de Claude -> output/{args.id}/norm/claude.jsonl")
+        for p in problems:
+            print("  ignoré :", p)
+
+
+if __name__ == "__main__":
+    main()

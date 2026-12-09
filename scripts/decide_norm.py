@@ -1,0 +1,448 @@
+"""Interface de décision pour la normalisation : corrections de Qwen3.5 sur les <reg> de M2M100.
+
+Pour chaque segment où Qwen propose autre chose que M2M100 (output/<id>/norm/qwen.jsonl) :
+- les modifications qui ramènent un mot à sa graphie d'origine (« faisait » -> « faisoit »,
+  recopie du texte ancien) sont écartées d'office ;
+- la mémoire commune (memoire/norm.tsv) écarte les paires déjà refusées et applique
+  celles acceptées au moins deux fois (mêmes règles que pour l'OCR, voir memory.py).
+
+Propagation de vos corrections : un mot que vous avez corrigé (accepté ou édité) ailleurs, et jamais
+refusé, est proposé dans les segments du livre que vous n'avez pas encore vus (segments sans proposition
+de Qwen, ou écartés d'office). Ces cas ne sont jamais tranchés d'office : vous les validez un par un.
+
+Passe Claude à la demande (--passe claude) : propositions écrites dans norm/claude.jsonl par
+scripts/claude_norm.py, relues dans la même interface ; voir README.
+
+Raccourcis : A accepter · O garder M2M100 · E éditer (Entrée valide) · → / ← naviguer.
+Décisions : output/<id>/norm/decisions.jsonl, clé = texte d'origine du segment (stable si la
+TEI est régénérée). Report dans la TEI : scripts/apply_norm.py (fait aussi par make_tei.py).
+
+Normalement servie par le tableau de bord (http://localhost:8760/livre/<id>/norm/ ou …/claude/).
+Seule : .venv/bin/python scripts/decide_norm.py --id histoireampleett00lach [--port 8766] [--passe claude]
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import difflib
+import json
+import re
+import subprocess
+import threading
+import unicodedata
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import batch
+from decide import make_handler, units
+from fichiers import read_jsonl
+from memory import Memory, last_decisions
+from qwen_compare import norm
+
+from chemins import ROOT, OUTPUT, ENTRAINEMENT, PY
+ETAT = "etat.json"  # norm/etat.json : avancement lu par le tableau de bord
+
+
+def round_decisions(dec_path: Path, passe: str) -> dict:
+    """Dernière décision par segment pour une passe (« qwen » : relecture de Qwen et propagation ;
+    « claude » : passe à la demande). Le report dans la TEI, lui, prend la dernière toutes passes confondues."""
+    out = {}
+    for d in read_jsonl(dec_path) if dec_path.exists() else []:
+        if d.get("passe", "qwen") == passe:
+            out[d["key"]] = d
+    return out
+
+
+def interface_decisions(cases: list[dict], dec_path: Path, passe: str) -> dict:
+    """Décisions montrées dans l'interface : un cas proposé par la propagation n'est tranché que par vous."""
+    done = round_decisions(dec_path, passe)
+    prop = {c["key"] for c in cases if c.get("src") == "mémoire"}
+    return {k: d for k, d in done.items() if not (k in prop and d["decision"].startswith("auto"))}
+
+
+def write_etat(doc_id: str, mem: Memory):
+    """Avancement pour le tableau de bord : cas à trancher par vous (hors décisions d'office) et déjà tranchés ;
+    « claude » : cas de la passe Claude encore à trancher (si elle a été faite)."""
+    dec_path = OUTPUT / doc_id / "norm" / "decisions.jsonl"
+    cases = build_cases(doc_id, mem)
+    done = interface_decisions(cases, dec_path, "qwen")
+    yours = {c["key"] for c in cases if c["key"] in done and not done[c["key"]]["decision"].startswith("auto")}
+    mine = [c for c in cases if not c["auto"] or c["key"] in yours]  # déjà tranché par vous : compte même si la mémoire le ferait d'office
+    etat = {"a_vous": len(mine), "par_vous": len(yours), "cas": len(cases),
+            "propagation": sum(1 for c in cases if c.get("src") == "mémoire" and c["key"] not in yours)}
+    if (dec_path.parent / "claude.jsonl").exists():
+        cl = claude_cases(doc_id)
+        cdone = round_decisions(dec_path, "claude")
+        etat["claude"] = sum(1 for c in cl if c["key"] not in cdone)
+        etat["claude_total"] = len(cl)
+    tmp = dec_path.with_name(ETAT + ".part")
+    tmp.write_text(json.dumps(etat), encoding="utf-8")
+    tmp.replace(dec_path.with_name(ETAT))
+
+
+def refresh_etats(mem: Memory):
+    """Recalcule l'avancement de tous les livres : une correction faite ici peut créer des propositions ailleurs."""
+    for q in sorted((OUTPUT).glob("*/norm/qwen.jsonl")):
+        try:
+            write_etat(q.parent.parent.name, mem)
+        except Exception as e:  # noqa: BLE001 — un livre illisible ne bloque pas l'interface
+            print(f"avancement de {q.parent.parent.name} non recalculé : {e}")
+
+
+TRAIN = ENTRAINEMENT / "norm"  # exemples pour adapter Qwen (ou M2M100) plus tard
+
+
+def save_example(doc_id: str, rec: dict, case: dict | None):
+    """Garde une décision humaine comme exemple : texte d'origine, normalisation de M2M100,
+    proposition de Qwen, texte validé. Pour un même segment, le dernier enregistrement fait foi."""
+    if rec["decision"].startswith("auto"):
+        return False
+    TRAIN.mkdir(parents=True, exist_ok=True)
+    with (TRAIN / "segments.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"doc_id": doc_id, "seg_id": rec.get("seg_id"), "orig": rec["key"], "m2m100": rec["base"],
+                             "qwen": case["proposal"] if case else None, "text": rec["text"],
+                             "decision": rec["decision"], "date": f"{datetime.datetime.now():%Y-%m-%d %H:%M}"},
+                            ensure_ascii=False) + "\n")
+    return True
+
+
+def backfill_examples(doc_id: str, dec_path: Path, cases: list[dict]) -> int:
+    """Exemples manquants pour les décisions déjà prises."""
+    path = TRAIN / "segments.jsonl"
+    saved = {d["orig"] for d in read_jsonl(path) if d["doc_id"] == doc_id} if path.exists() else set()
+    by_key = {c["key"]: c for c in cases}
+    return sum(save_example(doc_id, d, by_key.get(k)) for k, d in last_decisions(dec_path).items() if k not in saved)
+
+
+def _w(word: str) -> str:
+    return re.sub(r"[^\w']", "", unicodedata.normalize("NFC", word.replace("ſ", "s").replace("’", "'")).lower())
+
+
+def norm_pairs(base: str, text: str) -> list[tuple[str, str]]:
+    return [(x, y) for x, y in units(base, text) if x != y]
+
+
+OLD_SIGNS = re.compile("[ſ&]|[aeiouAEIOU]\u0303|[ãẽĩõũ]")
+
+
+def regression(pair, old_words: set[str]) -> bool:
+    """Vrai si la modification remet la graphie du texte d'origine à la place d'une forme moderne."""
+    x, y = pair
+    if OLD_SIGNS.search(y) and not OLD_SIGNS.search(x):
+        return True  # ſ, &, voyelle tildée : jamais dans une normalisation
+    ys = [_w(w) for w in y.split() if _w(w)]
+    return bool(ys) and all(w in old_words for w in ys) and not all(_w(w) in old_words for w in x.split())
+
+
+def apply(base: str, qwen: str, skip) -> str:
+    out = [y if x != y and (x, y) not in skip else x for x, y in units(base, qwen)]
+    return " ".join(w for w in out if w)
+
+
+def learned_rules(mem: Memory | None) -> list[tuple[str, str]]:
+    """Paires que vous avez acceptées ou écrites au moins une fois et jamais refusées, une seule forme
+    corrigée par mot ; les plus longues d'abord (« avertissez nous » avant « nous »)."""
+    if not mem:
+        return []
+    by_x: dict[str, set] = {}
+    for (x, y), (acc, rej) in mem.counts.items():
+        if acc and not rej and x and y and x != y:
+            by_x.setdefault(x, set()).add(y)
+    rules = [(x, next(iter(ys))) for x, ys in by_x.items() if len(ys) == 1]
+    # pas les mots courts (« à » -> « a » vaut pour le latin, pas pour le français) ni les simples changements de casse
+    rules = [(x, y) for x, y in rules if not Memory.short((x, y), norm) and x.lower() != y.lower()]
+    return sorted(rules, key=lambda r: -len(r[0]))
+
+
+def _skel(w: str) -> str:
+    """Forme de comparaison : sans accents, ſ = s, u = v, i = j, minuscules."""
+    w = unicodedata.normalize("NFD", w.replace("ſ", "s")).lower()
+    w = "".join(ch for ch in w if ch.isalpha())
+    return w.replace("v", "u").replace("j", "i")
+
+
+def supported(pair: tuple[str, str], orig: str) -> bool:
+    """La correction est attestée par le texte d'origine du segment : chaque mot corrigé ressemble
+    à un mot de l'original (« ut » ~ « vt », « avertissez-nous » ~ « aduertiſſez nous »), au moins
+    autant que le texte qu'il remplace. Cela écarte les corrections propres à un seul contexte
+    (« devant » -> « dûment » là où l'original a « deuëment » ; « autorité » -> « authoritate »,
+    appris sur un passage latin, dans une phrase française)."""
+    words = [w for w in (_skel(w) for w in orig.split()) if w]
+
+    def fit(text: str) -> list[float]:  # pour chaque mot : ressemblance avec le mot le plus proche de l'original
+        return [max((difflib.SequenceMatcher(None, k, w).ratio() for w in words), default=0)
+                for k in (_skel(p) for p in re.split(r"[\s'’-]+", text)) if k]
+
+    fy, fx = fit(pair[1]), fit(pair[0])
+    return bool(fy) and min(fy) >= 0.75 and sum(fy) / len(fy) >= (sum(fx) / len(fx) if fx else 0)
+
+
+def propagate(base: str, rules: list[tuple[str, str]]) -> tuple[str, list[tuple[str, str]]]:
+    s, used = f" {base} ", []
+    for x, y in rules:
+        if f" {x} " in s:
+            s = s.replace(f" {x} ", f" {y} ")
+            used.append((x, y))
+    return s.strip(), used
+
+
+def claude_cases(doc_id: str) -> list[dict]:
+    """Propositions de la passe Claude (norm/claude.jsonl, écrit par scripts/claude_norm.py)."""
+    path = OUTPUT / doc_id / "norm" / "claude.jsonl"
+    out = []
+    for d in read_jsonl(path) if path.exists() else []:
+        out.append({"key": d["orig"], "seg_id": d["seg_id"], "orig": d["orig"], "base": d["base"],
+                    "proposal": d["proposal"], "auto": None, "src": "claude",
+                    "pairs": [list(p) for p in norm_pairs(d["base"], d["proposal"])],
+                    "hints": [f"Claude : {d['note']}"] if d.get("note") else [], "removed": []})
+    return out
+
+
+def build_cases(doc_id: str, mem: Memory | None) -> list[dict]:
+    path = OUTPUT / doc_id / "norm" / "qwen.jsonl"
+    cases = []
+    for d in read_jsonl(path):
+        if not d["qwen"] or d["qwen"] == d["reg"]:
+            continue
+        pairs = norm_pairs(d["reg"], d["qwen"])
+        if not pairs:
+            continue
+        old = {_w(w) for w in d["orig"].split()}
+        regress = {p for p in pairs if regression(p, old)}
+        status = {p: mem.status(p, norm) if mem else "new" for p in pairs if p not in regress}
+        refused = {p for p, s in status.items() if s == "refused"}
+        rest = [p for p in pairs if p not in regress and p not in refused]
+        if len(regress) * 2 >= len(pairs):
+            rest = []  # segment recopié depuis l'original : on l'écarte en entier
+        auto = "auto_reject" if not rest else "auto_accept" if all(status[p] == "auto" for p in rest) else None
+        cases.append({"key": d["orig"], "seg_id": d["seg_id"], "orig": d["orig"], "base": d["reg"],
+                      "proposal": apply(d["reg"], d["qwen"], regress | refused), "auto": auto,
+                      "pairs": [list(p) for p in pairs],
+                      "hints": [h for p in rest if mem and (h := mem.hint(p))],
+                      "removed": [f"{x} → {y} (retour à la graphie d'origine)" for x, y in regress]
+                                 + [f"{x} → {y} (déjà refusée)" for x, y in refused]})
+    # propagation de vos corrections dans les segments que vous n'avez pas vus
+    rules = learned_rules(mem)
+    if rules:
+        dec = last_decisions(OUTPUT / doc_id / "norm" / "decisions.jsonl")
+        seen = {k for k, d in dec.items() if not d["decision"].startswith("auto")}
+        by_key = {c["key"]: i for i, c in enumerate(cases)}
+        for d in read_jsonl(path):
+            key = d["orig"]
+            if key in seen or not d["reg"]:
+                continue
+            i = by_key.get(key)
+            if i is not None and cases[i]["auto"] != "auto_reject":
+                continue  # Qwen propose quelque chose : la mémoire l'aide déjà (indications)
+            old = {_w(w) for w in d["orig"].split()}
+            padded = f" {d['reg']} "
+            fits = [r for r in rules if f" {r[0]} " in padded]  # d'abord le test rapide : le mot est-il là ?
+            new, used = propagate(d["reg"], [r for r in fits if not regression(r, old) and supported(r, d["orig"])])
+            if not used or new == d["reg"]:
+                continue
+            case = {"key": key, "seg_id": d["seg_id"], "orig": d["orig"], "base": d["reg"], "proposal": new,
+                    "auto": None, "src": "mémoire", "pairs": [list(p) for p in used],
+                    "hints": [f"vos corrections : {mem.hint(p)}" for p in used], "removed": []}
+            if i is None:
+                cases.append(case)
+            else:
+                cases[i] = case  # écarté d'office pour Qwen, mais vos corrections s'y appliquent
+    return cases
+
+
+PAGE = """<!doctype html><html lang="fr"><meta charset="utf-8"><title>Normalisation — __ID__</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;max-width:1100px;margin:2em auto;padding:0 1em;color:#222}
+.t{font:19px/1.6 "Junicode",Georgia,serif;padding:.3em .5em;border-radius:4px;margin-bottom:.6em}
+.orig{background:#f3efe4}.base{background:#f6f6f6}.prop{background:#eef6ee}
+del{background:#f4c7c7;text-decoration:none}ins{background:#bfe5bf;text-decoration:none}
+textarea{font:19px/1.6 "Junicode",Georgia,serif;width:100%;box-sizing:border-box;padding:.3em .5em;resize:vertical;overflow:hidden}
+.bar{display:flex;gap:1em;align-items:center;color:#666;font-size:14px;flex-wrap:wrap}
+.st{font-weight:600}.accept,.auto_accept{color:#2a7a2a}.kept,.auto_reject{color:#a33}.edit{color:#2a4fa3}
+kbd{border:1px solid #bbb;border-radius:3px;padding:0 .3em;font-size:13px}
+.verdict{border:2px dashed #bbb;color:#888;font:italic 17px system-ui,sans-serif}
+.v-accept,.v-edit,.v-auto_accept{background:#d6efd6;border:2px solid #2a7a2a;color:#222;font:19px/1.6 "Junicode",Georgia,serif}
+.v-kept,.v-auto_reject{background:#f4dede;border:2px solid #a33;color:#222;font:19px/1.6 "Junicode",Georgia,serif}
+.lab{font:600 14px system-ui,sans-serif;margin-right:.6em}
+body{transition:background .2s}body.tranche{background:#f1f8f1}
+.pick{cursor:pointer;outline:2px solid transparent;transition:outline-color .15s}.pick:hover{outline-color:#2a6fd6}
+.btns button{font:15px system-ui;padding:.3em .8em;margin-right:.5em;cursor:pointer;border-radius:4px;border:1px solid #999;background:#fff}
+.btns .ok{background:#2a7a2a;color:#fff;border-color:#2a7a2a}
+</style>
+__NAV__
+<div class="bar"><span id="pos"></span><span id="meta"></span><span id="st" class="st"></span></div>
+<div class="bar" id="mem" style="color:#7a5a00"></div>
+<div>Texte d'origine</div><div id="orig" class="t orig"></div>
+<div><span id="blab">Normalisation (M2M100)</span> <small style="color:#888">— cliquer pour la garder</small></div><div id="base" class="t base pick" title="Garder ce texte (O)"></div>
+<div><span id="plab">Proposition (Qwen3.5)</span> <small style="color:#888">— cliquer pour l'accepter</small></div><div id="prop" class="t prop pick" title="Accepter la proposition (A)"></div>
+<div>Verdict</div><div id="verdict" class="t verdict"></div>
+<p class="btns"><button class="ok" data-k="a">Accepter la proposition (A)</button><button data-k="o">Garder le texte du dessus (O)</button><button data-k="e">Éditer (E)</button><button data-k="ArrowLeft">←</button><button data-k="ArrowRight">→</button><button data-k="n">Prochain non tranché (N)</button></p>
+<p class="bar"><button id="finish">Livre terminé : reporter les décisions dans la TEI</button><span id="finished"></span></p>
+<div id="ed" hidden><textarea id="inp" rows="2"></textarea><div class="bar">Entrée : enregistrer · Échap : annuler</div></div>
+<p class="bar"><kbd>A</kbd> accepter <kbd>O</kbd> garder le texte du dessus <kbd>E</kbd> éditer
+<kbd>←</kbd><kbd>→</kbd> naviguer sans trancher <kbd>N</kbd> prochain cas non tranché · <span id="done"></span></p>
+<script>
+const post=async u=>{let r;try{r=await fetch(u.url||u,{method:'POST',headers:{'X-Livre':'__ID__'},body:u.body})}catch(e){alert('Le serveur ne répond pas (tableau de bord fermé ?) : rien n’a été enregistré. Relancez-le, puis rechargez cette page.');throw e}
+ if(r.status===409){alert('Cette page est restée ouverte sur « __ID__ », mais l’interface sert maintenant un autre livre. Rien n’a été enregistré : rouvrez le livre depuis le tableau de bord.');throw new Error('autre livre')}
+ if(!r.ok){alert('Erreur '+r.status+' du serveur : rien n’a été enregistré.');throw new Error(r.status)}return r};
+let C=[],D={},i=0,P='qwen';
+const SRC={qwen:'Proposition (Qwen3.5)','mémoire':'Proposition (vos corrections, propagées)',claude:'Proposition (Claude)'};
+const LAB={accept:'Acceptée',kept:'M2M100 gardé',edit:'Éditée',auto_accept:'Acceptée par la mémoire',auto_reject:'Écartée d’office'};
+const $=id=>document.getElementById(id);
+function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+function diff(a,b){a=a.normalize('NFC').split(' ');b=b.normalize('NFC').split(' ');const m=a.length,n=b.length,L=[...Array(m+1)].map(()=>Array(n+1).fill(0));
+ for(let x=m-1;x>=0;x--)for(let y=n-1;y>=0;y--)L[x][y]=a[x]===b[y]?L[x+1][y+1]+1:Math.max(L[x+1][y],L[x][y+1]);
+ let x=0,y=0,A=[],B=[];while(x<m||y<n){if(x<m&&y<n&&a[x]===b[y]){A.push(esc(a[x]));B.push(esc(b[y]));x++;y++}
+ else if(y<n&&(x>=m||L[x][y+1]>=L[x+1][y])){B.push('<ins>'+esc(b[y])+'</ins>');y++}else{A.push('<del>'+esc(a[x])+'</del>');x++}}
+ return [A.join(' '),B.join(' ')]}
+function show(){if(!C.length){$('pos').textContent='Aucun cas.';return}
+ const c=C[i],d=D[c.key],[o,p]=diff(c.base,c.proposal);
+ $('pos').textContent=`${i+1} / ${C.length}`;$('meta').textContent=c.seg_id;
+ $('mem').textContent=[...c.hints.map(h=>'mémoire : '+h),...c.removed.map(r=>'écartée : '+r)].join(' · ');
+ $('plab').textContent=SRC[c.src||'qwen'];$('blab').textContent=P==='claude'?'Texte actuel (après vos décisions)':'Normalisation (M2M100)';
+ $('orig').textContent=c.orig;$('base').innerHTML=o;$('prop').innerHTML=p;
+ $('st').textContent=d?'tranché':'pas encore tranché';$('st').className='st '+(d?d.decision:'');
+ const v=$('verdict');document.body.classList.toggle('tranche',!!d);
+ if(d){v.className='t verdict v-'+d.decision;v.innerHTML=`<span class="lab">${LAB[d.decision]}</span>${esc(d.text)}`}
+ else{v.className='t verdict';v.textContent='Pas encore tranché : A, O ou E pour trancher, flèches pour passer'}
+ $('done').textContent=`${Object.keys(D).length} décidés (dont ${Object.values(D).filter(d=>d.decision.startsWith('auto')).length} d'office)`;$('ed').hidden=true}
+async function save(decision,text){const c=C[i];const r={key:c.key,seg_id:c.seg_id,decision,base:c.base,text,pairs:c.pairs,passe:P,src:c.src||'qwen'};
+ await post({url:'decide',body:JSON.stringify(r)});D[c.key]=r;show()}
+document.addEventListener('keydown',e=>{if(!$('ed').hidden){if(e.key==='Enter'){e.preventDefault();save('edit',$('inp').value.replace(/\\s+/g,' ').trim())}
+ else if(e.key==='Escape'){$('ed').hidden=true}return}
+ const k=e.key.toLowerCase(),c=C[i];
+ if(k==='a')save('accept',c.proposal);else if(k==='o')save('kept',c.base);
+ else if(k==='e'){e.preventDefault();$('ed').hidden=false;$('inp').value=(D[c.key]||{}).text||c.proposal;fit();$('inp').focus()}
+ else if(k==='n'){const j=C.findIndex((x,m)=>m>i&&!D[x.key]);const j0=j>=0?j:C.findIndex(x=>!D[x.key]);if(j0>=0){i=j0;show()}}
+ else if(e.key==='ArrowRight'&&i<C.length-1){i++;show()}else if(e.key==='ArrowLeft'&&i>0){i--;show()}});
+function fit(){const a=$('inp');a.style.height='auto';a.style.height=a.scrollHeight+4+'px'}
+$('inp').addEventListener('input',fit);
+const press=k=>document.dispatchEvent(new KeyboardEvent('keydown',{key:k}));
+document.querySelectorAll('.btns button').forEach(b=>b.onclick=()=>{b.blur();press(b.dataset.k)});
+$('finish').onclick=async()=>{const left=C.filter(c=>!D[c.key]).length;
+ if(!confirm(`Noter la normalisation de ce livre comme terminée ?${left?` (${left} cas non tranchés garderont M2M100)`:''}\nLes décisions sont reportées dans la TEI.`))return;
+ const r=await (await post('finish')).json();
+ $('finished').textContent=`Normalisation notée terminée : ${r.changed} segments modifiés dans la TEI.`;$('finish').blur()};
+const pick=(id,k)=>$(id).onclick=()=>{if(window.getSelection().isCollapsed&&$('ed').hidden)press(k)};
+pick('prop','a');pick('base','o');
+fetch('cases').then(r=>r.json()).then(j=>{C=j.cases;D=j.decisions;P=j.passe;if(P==='claude')document.title='Passe Claude — '+document.title;if(j.finished)$('finished').textContent='Normalisation notée terminée le '+j.finished+'. Une nouvelle décision la rouvre.';i=Math.max(0,C.findIndex(c=>!D[c.key]));show()});
+</script></html>"""
+
+
+def write_auto(dec_path: Path, cases: list[dict]) -> int:
+    """Écrit les décisions d'office de la mémoire (passe qwen) pour les cas pas encore tranchés."""
+    done = round_decisions(dec_path, "qwen")
+    auto = [c for c in cases if c["auto"] and c["key"] not in done]
+    with dec_path.open("a", encoding="utf-8") as fh:
+        for c in auto:
+            text = c["base"] if c["auto"] == "auto_reject" else c["proposal"]
+            fh.write(json.dumps({"key": c["key"], "seg_id": c["seg_id"], "decision": c["auto"], "base": c["base"],
+                                 "text": text, "pairs": c["pairs"]}, ensure_ascii=False) + "\n")
+    return len(auto)
+
+
+_books: dict[tuple[str, str], dict] = {}  # état par (livre, passe), pour servir plusieurs livres
+_books_lock = threading.Lock()
+
+
+def _book(doc_id: str, passe: str) -> dict:
+    with _books_lock:
+        if (doc_id, passe) not in _books:
+            _books[doc_id, passe] = {"lock": threading.Lock(), "cases": [], "backfill": False,
+                                     "dec": OUTPUT / doc_id / "norm" / "decisions.jsonl"}
+        return _books[doc_id, passe]
+
+
+def _memory() -> Memory:
+    return Memory("*/norm/decisions.jsonl", "norm", norm_pairs)
+
+
+def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes = b"",
+          nav: str = "") -> tuple[int, str, bytes]:
+    """Une requête de l'interface d'un livre -> (code, type, contenu). Sert l'interface seule (main) ou
+    montée dans le tableau de bord sous /livre/<id>/norm/ ou /livre/<id>/claude/ (URL relatives)."""
+    bk = _book(doc_id, passe)
+    dec_path, lock = bk["dec"], bk["lock"]
+    js = "application/json"
+    if method == "GET":
+        if path == "/":
+            if not (dec_path.parent / "qwen.jsonl").exists():
+                return 404, "text/plain", "normalisation pas encore relue par Qwen".encode()
+            if passe == "claude" and not claude_cases(doc_id):
+                return 404, "text/plain", "pas de passe Claude pour ce livre".encode()
+            return 200, "text/html; charset=utf-8", PAGE.replace("__NAV__", nav).replace("__ID__", doc_id).encode()
+        if path == "/cases":  # à chaque chargement : la propagation tient compte de vos dernières décisions
+            with lock:
+                mem = _memory()
+                if passe == "claude":
+                    bk["cases"] = claude_cases(doc_id)
+                else:
+                    bk["cases"] = build_cases(doc_id, mem)
+                    write_auto(dec_path, bk["cases"])
+                    if not bk["backfill"]:
+                        backfill_examples(doc_id, dec_path, bk["cases"])
+                        bk["backfill"] = True
+                cases = bk["cases"]
+                out = {"cases": cases, "decisions": interface_decisions(cases, dec_path, passe), "passe": passe,
+                       "finished": batch.load_state(doc_id).get("fait", {}).get(batch.NORM_HUMAN, "")[:16]}
+            mem.write_tsv()
+            write_etat(doc_id, mem)
+            return 200, js, json.dumps(out, ensure_ascii=False).encode()
+        return 404, "text/plain", b"introuvable"
+    if headers.get("X-Livre") != doc_id:  # page restée ouverte sur un autre livre : on n'écrit rien
+        return 409, "text/plain", "page d'un autre livre".encode()
+    if path == "/finish":  # normalisation terminée : report dans la TEI, livre noté fait
+        with lock:
+            r = subprocess.run([PY, str(ROOT / "scripts" / "apply_norm.py"),
+                                "--id", doc_id], capture_output=True, text=True, cwd=ROOT)
+            m = re.search(r"'modifiés': (\d+)", r.stdout)
+            if r.returncode == 0:
+                batch.mark(doc_id, batch.NORM_HUMAN, None, 0)
+        refresh_etats(_memory())  # vos corrections peuvent créer des propositions dans d'autres livres
+        return 200, js, json.dumps({"ok": r.returncode == 0, "changed": int(m.group(1)) if m else 0}).encode()
+    if path != "/decide":
+        return 404, "text/plain", b"introuvable"
+    rec = json.loads(body)
+    with lock:
+        with dec_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        save_example(doc_id, rec, next((c for c in bk["cases"] if c["key"] == rec["key"]), None))
+        batch.unmark(doc_id, [batch.NORM_HUMAN])  # une nouvelle décision rouvre le livre
+    write_etat(doc_id, _memory())
+    return 200, "text/plain", b"ok"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--id", required=True)
+    ap.add_argument("--port", type=int, default=8766)
+    ap.add_argument("--passe", choices=["qwen", "claude"], default="qwen")
+    args = ap.parse_args()
+    dec_path = OUTPUT / args.id / "norm" / "decisions.jsonl"
+    mem = Memory("*/norm/decisions.jsonl", "norm", norm_pairs)
+    mem.write_tsv()
+    if args.passe == "claude":
+        cases = claude_cases(args.id)
+        if not cases:
+            raise SystemExit(f"Pas de passe Claude pour {args.id} (output/{args.id}/norm/claude.jsonl absent ou vide).")
+        done = round_decisions(dec_path, "claude")
+        print(f"passe Claude : {len(cases)} propositions, {sum(c['key'] not in done for c in cases)} à trancher "
+              f"-> http://localhost:{args.port}")
+    else:
+        cases = build_cases(args.id, mem)
+        done = round_decisions(dec_path, "qwen")
+        n_auto = write_auto(dec_path, cases)
+        prop = sum(1 for c in cases if c.get("src") == "mémoire")
+        todo = sum(1 for c in cases if c["key"] not in done and not c["auto"])
+        print(f"{len(cases)} cas ({prop} proposés par la propagation de vos corrections), dont {n_auto} tranchés "
+              f"d'office ; {todo} à trancher -> http://localhost:{args.port}  (Ctrl-C pour arrêter)")
+        if n := backfill_examples(args.id, dec_path, cases):
+            print(f"{n} segments déjà tranchés ajoutés aux exemples d'entraînement ({TRAIN})")
+        _book(args.id, "qwen")["backfill"] = True
+    refresh_etats(mem)
+    ThreadingHTTPServer(("127.0.0.1", args.port),
+                        make_handler(args.id, lambda *r: serve(args.id, args.passe, *r))).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

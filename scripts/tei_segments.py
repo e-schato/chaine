@@ -1,0 +1,161 @@
+"""Découpage des blocs TEI en <seg><orig/><reg/></seg> (à la manière de TheatreLFSV2/origReg).
+
+- <orig> conserve le texte diplomatique (ſ, tildes, ¬) et les <lb/>/<pb/> à leur place ;
+- <reg> reçoit la forme normalisée (texte recollé, césures supprimées) ;
+- découpage après . ; : ! ? puis, si le segment reste trop long, après les virgules.
+"""
+from __future__ import annotations
+
+import re
+
+from lxml import etree as ET
+
+TEI_NS = "http://www.tei-c.org/ns/1.0"
+XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
+MARK = ""  # emplacement d'un <lb/> ou <pb/> dans le flux de texte
+BLOCKS = {"p", "head", "ab", "note", "item", "dateline", "signed", "quote", "l"}  # l : un vers = un segment
+MAX_LEN = 300
+
+# Zones LADaS à ne pas segmenter ni normaliser, sous leur forme TEI (cf. LADAS2TEI mappings.py) :
+# MusicZone (notatedMusic), Numbering/QuireMarks/RunningTitle/DigitizationArtefact (fw, milestone),
+# Seal/Stamp (stamp), Table/Graphic/Graphic-Decoration (figure, et tout ce qu'elles contiennent),
+# Damage (damage), DropCapital (hi rend="drop-capital"), TitlePage (div type="titlePage"),
+# MarginTextZone-ManuscriptAddendum (note type="handwritten").
+EXCLUDED_TAGS = {"notatedMusic", "fw", "milestone", "stamp", "figure", "damage"}
+EXCLUDED_TYPED = {("div", "titlePage"), ("note", "handwritten"), ("hi", "drop-capital")}
+
+
+def T(tag):
+    return f"{{{TEI_NS}}}{tag}"
+
+
+def _local(el):
+    return ET.QName(el).localname
+
+
+def _split_points(stream: str, pattern: str) -> list[int]:
+    # coupe juste après la ponctuation ; espaces et <lb/> suivants vont au segment suivant
+    return [m.start() for m in re.finditer(pattern, stream)]
+
+
+def _cut(stream: str, points: list[int]) -> list[str]:
+    # un morceau sans texte (espaces, <lb/>, <pb/>) est rattaché au précédent, jamais jeté :
+    # sinon un <pb/> placé en fin de paragraphe disparaît
+    bounds = [0, *points, len(stream)]
+    out, carry = [], ""
+    for a, b in zip(bounds, bounds[1:]):
+        piece = stream[a:b]
+        if piece.strip(" " + MARK):
+            out.append(carry + piece)
+            carry = ""
+        elif out:
+            out[-1] += piece
+        else:
+            carry += piece
+    if carry and not out:
+        out = [carry]
+    return out
+
+
+def split_stream(stream: str) -> list[str]:
+    # ; : ! ? coupent toujours ; le point seulement s'il est suivi d'une majuscule
+    # et ne suit pas une initiale isolée (« M. », « S. »)
+    pattern = rf"(?:(?<=[;:!?])|(?<=[^\s{MARK}][^\s{MARK}]\.))(?=[\s{MARK}]+)(?![\s{MARK}]+[a-zà-ÿſ&])"
+    parts = _cut(stream, _split_points(stream, pattern))
+    out = []
+    for p in parts:
+        if len(p) <= MAX_LEN:
+            out.append(p)
+            continue
+        # segment trop long : découpe aux virgules en morceaux d'environ MAX_LEN
+        commas = _split_points(p, rf"(?<=,)(?=[\s{MARK}]+)")
+        start, cut = 0, []
+        for c in commas:
+            if c - start >= MAX_LEN // 2:
+                cut.append(c)
+                start = c
+        out += _cut(p, cut)
+    return out
+
+
+def plain(orig_stream: str, marks=()) -> str:
+    """Texte recollé pour la normalisation : césure (¬ ou -) + saut de ligne -> rien, saut -> espace.
+    Une lettrine (<hi>) est remplacée par sa lettre, collée au mot qui suit."""
+    chunks = orig_stream.split(MARK)
+    s = chunks[0]
+    for m, tail in zip(marks, chunks[1:]):
+        s += ((m.text or "") if _local(m) == "hi" else MARK) + tail
+    s = re.sub(rf"[¬\-]\s*{MARK}\s*", "", s)
+    s = s.replace(MARK, " ")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def excluded(el) -> bool:
+    """Vrai si l'élément ou l'un de ses ancêtres correspond à une zone non normalisée."""
+    for node in (el, *el.iterancestors()):
+        name = _local(node)
+        if name in EXCLUDED_TAGS or (name, node.get("type") or node.get("rend")) in EXCLUDED_TYPED:
+            return True
+    return False
+
+
+def collect_blocks(root) -> list[tuple]:
+    """Repère les blocs dont le contenu n'est que du texte et des <lb/>/<pb/>."""
+    found = []
+    for el in root.find(f".//{T('body')}").iter(*(T(b) for b in BLOCKS)):
+        if excluded(el):
+            continue
+        kids = list(el)
+        allowed = ("lb", "pb", "milestone")  # milestone : numéro de page ajouté par LADAS2TEI
+        if not kids or any(_local(k) not in allowed and (_local(k), k.get("rend")) != ("hi", "drop-capital")
+                           for k in kids):
+            continue
+        stream, marks = el.text or "", []
+        for k in kids:
+            stream += MARK + (k.tail or "")
+            marks.append(k)
+        found.append((el, stream, marks))
+    return found
+
+
+def segment_tree(root, doc_id: str, normalize=None) -> int:
+    """Remplace le contenu des blocs par des <seg>. normalize(list[str]) -> list[(reg, cert)]."""
+    blocks = collect_blocks(root)
+    pieces = []  # (élément, [(orig_stream, marks), ...])
+    for el, stream, marks in blocks:
+        segs, i = [], 0
+        for part in ([stream] if _local(el) == "l" else split_stream(stream)):
+            n = part.count(MARK)
+            segs.append((part, marks[i:i + n]))
+            i += n
+        pieces.append((el, segs))
+
+    texts = [plain(s, m) for _, segs in pieces for s, m in segs]
+    regs = normalize(texts) if normalize else [(None, None)] * len(texts)
+
+    k = 0
+    for el, segs in pieces:
+        for child in list(el):
+            el.remove(child)
+        el.text = None
+        prev = None
+        for part, marks in segs:
+            k += 1
+            stripped = part.lstrip(" ")
+            if prev is not None and len(stripped) < len(part):
+                prev.tail = " "  # l'espace entre deux segments reste hors de <orig>
+            part = stripped
+            seg = prev = ET.SubElement(el, T("seg"), {XML_ID: f"{doc_id}_s{k}"})
+            orig = ET.SubElement(seg, T("orig"))
+            chunks = part.split(MARK)
+            orig.text = chunks[0]
+            for m, tail in zip(marks, chunks[1:]):
+                m.tail = tail
+                orig.append(m)
+            reg_text, cert = regs[k - 1]
+            if reg_text is not None:
+                reg = ET.SubElement(seg, T("reg"))
+                reg.text = reg_text
+                if cert:
+                    reg.set("cert", cert)
+    return k

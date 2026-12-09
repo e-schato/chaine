@@ -1,0 +1,27 @@
+# Environnement et fichiers produits
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.part
+
+# Garde-fou : les données de travail ne vont jamais dans ce dépôt. Elles vivent dans le dossier voisin
+# ../travail/ (Excel, choix de notices, livres écartés, décisions de relecture, journal, modèles, logs).
+*.xlsx
+*.xls
+~$*
+decisions.jsonl
+notices_choisies.tsv
+ecartes.tsv
+liens_rejetes.tsv
+passes_claude.tsv
+ustc_ajoutes.tsv
+journal.md
+/output/
+/data/
+/models/
+/logs/
+/memoire/
+/essais/
+/travail/
+/entrainement/

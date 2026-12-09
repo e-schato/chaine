@@ -1,0 +1,18 @@
+# Python 3.12 — versions alignées sur l'image Docker d'eScriptorium pour kraken / dfine-kraken
+kraken==7.2
+dfine-kraken==0.4.4
+torch==2.14.0
+transformers==5.26.0
+pymupdf==2.2
+pandas==3.1.2
+openpyxl==3.1.5
+lxml==6.2.1
+shapely==2.1.2
+# normalisation (FreEMnorm)
+ctranslate2==4.9.2
+sentencepiece==0.2.3
+# relecture par VLM local (Apple Silicon uniquement)
+mlx-vlm==0.8.3
+# tests de LADAS2TEI
+pytest
+click

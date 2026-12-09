@@ -1,0 +1,5 @@
+[submodule "vendor/LADAS2TEI"]
+	path = vendor/LADAS2TEI
+	url = https://github.com/gabays/LADAS2TEI.git
+	branch = corrections-structure
+	ignore = untracked
