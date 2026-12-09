@@ -773,7 +773,9 @@ function etapes(r,b){if(!b)return `<span class="id">${esc(r.manifeste)}</span>`;
  const extra=(e.claude_total?` <span class="mini ${e.claude?"h":"f"}" title="Passe Claude : ${e.claude?e.claude+" propositions à trancher":"toutes tranchées"}">Claude</span>`:d!==undefined?` <span class="mini w" title="Passe Claude demandée le ${esc(d)}">Claude demandé</span>`:"")
   +(b.onedrive?` <span class="mini f" title="Envoyé sur OneDrive">OneDrive</span>`:"");
  return `<div class="segs">${segs}</div><div class="st ${c}">${esc(t)}${extra}</div>${bar(b)}`}
-function npend(b){const e=b.norm_etat||{};return !!b.fait.qwen_norm&&(!b.fait.tranche_norm||e.a_vous>e.par_vous)}
+// relecture de Qwen en attente : des cas restent à trancher, ou le livre n'est pas noté terminé (sauf si des
+// propositions de Claude attendent : elles passent alors avant, et leur interface a aussi « Livre terminé »)
+function npend(b){const e=b.norm_etat||{};return !!b.fait.qwen_norm&&(e.a_vous>e.par_vous||(!b.fait.tranche_norm&&!(e.claude>0)))}
 function dur(s){if(s>=48*3600)return Math.round(s/86400)+" jours de calcul";s=Math.round(s/60);return s<60?s+" min":Math.floor(s/60)+" h "+String(s%60).padStart(2,"0")}
 const BARLAB={images:"Téléchargement",ocr:"OCR",lettrines:"Lettrines",qwen:"Relecture par Qwen",tei:"TEI",qwen_norm:"Normalisation par Qwen",archive:"Envoi OneDrive"};
 function bar(b){const a=b.avance;if(!a)return"";const L=BARLAB[a.etape]||a.etape;

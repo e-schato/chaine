@@ -64,7 +64,7 @@ def write_etat(doc_id: str, mem: Memory):
     """Avancement pour le tableau de bord : cas à trancher par vous (hors décisions d'office) et déjà tranchés ;
     « claude » : cas de la passe Claude encore à trancher (si elle a été faite)."""
     dec_path = OUTPUT / doc_id / "norm" / "decisions.jsonl"
-    cases = build_cases(doc_id, mem)
+    cases = qwen_cases(doc_id, mem)
     done = interface_decisions(cases, dec_path, "qwen")
     yours = {c["key"] for c in cases if c["key"] in done and not done[c["key"]]["decision"].startswith("auto")}
     mine = [c for c in cases if not c["auto"] or c["key"] in yours]  # déjà tranché par vous : compte même si la mémoire le ferait d'office
@@ -175,6 +175,20 @@ def propagate(base: str, rules: list[tuple[str, str]]) -> tuple[str, list[tuple[
             s = s.replace(f" {x} ", f" {y} ")
             used.append((x, y))
     return s.strip(), used
+
+
+def qwen_cases(doc_id: str, mem: Memory | None) -> list[dict]:
+    """Cas de la relecture de Qwen, moins ceux que la passe Claude a repris : un segment que vous n'avez pas
+    tranché ici et sur lequel Claude a fait une proposition se tranche dans la passe Claude (livre où l'on
+    saute la relecture de Qwen, comme un texte italien que M2M100 ne sait pas normaliser). Sinon, une
+    décision prise ensuite ici remplacerait celle de la passe Claude."""
+    cases = build_cases(doc_id, mem)
+    if not (OUTPUT / doc_id / "norm" / "claude.jsonl").exists():
+        return cases
+    done = round_decisions(OUTPUT / doc_id / "norm" / "decisions.jsonl", "qwen")
+    yours = {k for k, d in done.items() if not d["decision"].startswith("auto")}
+    claude = {c["key"] for c in claude_cases(doc_id)}
+    return [c for c in cases if c["key"] in yours or c["key"] not in claude]
 
 
 def claude_cases(doc_id: str) -> list[dict]:
@@ -369,7 +383,7 @@ def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes 
                 if passe == "claude":
                     bk["cases"] = claude_cases(doc_id)
                 else:
-                    bk["cases"] = build_cases(doc_id, mem)
+                    bk["cases"] = qwen_cases(doc_id, mem)
                     write_auto(dec_path, bk["cases"])
                     if not bk["backfill"]:
                         ecrire_exemples(doc_id)
@@ -421,7 +435,7 @@ def main():
         print(f"passe Claude : {len(cases)} propositions, {sum(c['key'] not in done for c in cases)} à trancher "
               f"-> http://localhost:{args.port}")
     else:
-        cases = build_cases(args.id, mem)
+        cases = qwen_cases(args.id, mem)
         done = round_decisions(dec_path, "qwen")
         n_auto = write_auto(dec_path, cases)
         prop = sum(1 for c in cases if c.get("src") == "mémoire")
