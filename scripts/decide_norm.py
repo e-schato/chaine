@@ -24,7 +24,6 @@ Seule : .venv/bin/python scripts/decide_norm.py --id histoireampleett00lach [--p
 from __future__ import annotations
 
 import argparse
-import datetime
 import difflib
 import json
 import re
@@ -36,7 +35,7 @@ from pathlib import Path
 
 import batch
 from decide import make_handler, units
-from fichiers import read_jsonl
+from fichiers import read_jsonl, replace_book_rows
 from memory import Memory, last_decisions
 from qwen_compare import norm
 
@@ -93,47 +92,17 @@ def refresh_etats(mem: Memory):
 TRAIN = ENTRAINEMENT / "norm"  # exemples pour adapter Qwen (ou M2M100) plus tard
 
 
-def m2m100_outputs(doc_id: str) -> dict:
-    """Sortie de M2M100 par segment (texte d'origine -> <reg> d'avant toute décision), d'après norm/qwen.jsonl."""
-    path = OUTPUT / doc_id / "norm" / "qwen.jsonl"
-    return {d["orig"]: d["reg"] for d in read_jsonl(path)} if path.exists() else {}
-
-
-def example(doc_id: str, rec: dict, case: dict | None, m2m: dict) -> dict:
-    """Exemple d'entraînement tiré d'une décision humaine.
-    m2m100 : sortie de M2M100 ; source : qui a fait la proposition (qwen, mémoire = vos corrections propagées,
-    claude) ; depart : texte auquel elle s'appliquait (M2M100, ou texte déjà corrigé dans la passe Claude) ;
-    proposition : ce qui vous a été proposé ; qwen : la proposition, seulement quand elle vient de Qwen."""
-    source = rec.get("src") or (case or {}).get("src") or ("claude" if rec.get("passe") == "claude" else "qwen")
-    proposition = case["proposal"] if case else None
-    return {"doc_id": doc_id, "seg_id": rec.get("seg_id"), "orig": rec["key"],
-            "m2m100": m2m.get(rec["key"], None if source == "claude" else rec["base"]),
-            "source": source, "depart": rec["base"], "proposition": proposition,
-            "qwen": proposition if source == "qwen" else None,
-            "text": rec["text"], "decision": rec["decision"], "date": f"{datetime.datetime.now():%Y-%m-%d %H:%M}"}
-
-
-def save_example(doc_id: str, rec: dict, case: dict | None):
-    """Garde une décision humaine comme exemple (voir example()). Pour un même segment, le dernier
-    enregistrement fait foi."""
-    if rec["decision"].startswith("auto"):
-        return False
-    TRAIN.mkdir(parents=True, exist_ok=True)
-    with (TRAIN / "segments.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(example(doc_id, rec, case, m2m100_outputs(doc_id)), ensure_ascii=False) + "\n")
-    return True
-
-
-def backfill_examples(doc_id: str, dec_path: Path, cases: list[dict]) -> int:
-    """Exemples manquants pour les décisions déjà prises (cases : cas de la passe qwen)."""
-    path = TRAIN / "segments.jsonl"
-    saved = {d["orig"] for d in read_jsonl(path) if d["doc_id"] == doc_id} if path.exists() else set()
-    todo = {k: d for k, d in last_decisions(dec_path).items() if k not in saved}
-    by_key = {c["key"]: c for c in cases}
-    claude = ({c["key"]: c for c in claude_cases(doc_id)}
-              if any(d.get("passe") == "claude" for d in todo.values()) else {})
-    return sum(save_example(doc_id, d, (claude if d.get("passe") == "claude" else by_key).get(k))
-               for k, d in todo.items())
+def ecrire_exemples(doc_id: str) -> int:
+    """Exemples d'entraînement du livre : une ligne par segment tranché par vous, avec le texte d'origine
+    (source) et la dernière version retenue (cible), celle qui va dans la TEI. Les décisions d'office n'en
+    sont pas : personne ne les a validées. Récrit à chaque décision : seule la version finale reste."""
+    dec_path = OUTPUT / doc_id / "norm" / "decisions.jsonl"
+    if not dec_path.exists():
+        return 0
+    rows = [{"doc_id": doc_id, "seg_id": d.get("seg_id"), "source": k, "cible": d["text"]}
+            for k, d in last_decisions(dec_path).items() if not d["decision"].startswith("auto") and d.get("text")]
+    replace_book_rows(TRAIN / "segments.jsonl", doc_id, rows)
+    return len(rows)
 
 
 def _w(word: str) -> str:
@@ -354,7 +323,8 @@ fetch('cases').then(r=>r.json()).then(j=>{C=j.cases;D=j.decisions;P=j.passe;if(P
 def write_auto(dec_path: Path, cases: list[dict]) -> int:
     """Écrit les décisions d'office de la mémoire (passe qwen) pour les cas pas encore tranchés."""
     done = round_decisions(dec_path, "qwen")
-    auto = [c for c in cases if c["auto"] and c["key"] not in done]
+    yours = {k for k, d in last_decisions(dec_path).items() if not d["decision"].startswith("auto")}
+    auto = [c for c in cases if c["auto"] and c["key"] not in done and c["key"] not in yours]  # jamais par-dessus vous
     with dec_path.open("a", encoding="utf-8") as fh:
         for c in auto:
             text = c["base"] if c["auto"] == "auto_reject" else c["proposal"]
@@ -402,7 +372,7 @@ def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes 
                     bk["cases"] = build_cases(doc_id, mem)
                     write_auto(dec_path, bk["cases"])
                     if not bk["backfill"]:
-                        backfill_examples(doc_id, dec_path, bk["cases"])
+                        ecrire_exemples(doc_id)
                         bk["backfill"] = True
                 cases = bk["cases"]
                 out = {"cases": cases, "decisions": interface_decisions(cases, dec_path, passe), "passe": passe,
@@ -428,7 +398,7 @@ def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes 
     with lock:
         with dec_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        save_example(doc_id, rec, next((c for c in bk["cases"] if c["key"] == rec["key"]), None))
+        ecrire_exemples(doc_id)
         batch.unmark(doc_id, [batch.NORM_HUMAN])  # une nouvelle décision rouvre le livre
     write_etat(doc_id, _memory())
     return 200, "text/plain", b"ok"
@@ -458,8 +428,7 @@ def main():
         todo = sum(1 for c in cases if c["key"] not in done and not c["auto"])
         print(f"{len(cases)} cas ({prop} proposés par la propagation de vos corrections), dont {n_auto} tranchés "
               f"d'office ; {todo} à trancher -> http://localhost:{args.port}  (Ctrl-C pour arrêter)")
-        if n := backfill_examples(args.id, dec_path, cases):
-            print(f"{n} segments déjà tranchés ajoutés aux exemples d'entraînement ({TRAIN})")
+        ecrire_exemples(args.id)
         _book(args.id, "qwen")["backfill"] = True
     refresh_etats(mem)
     ThreadingHTTPServer(("127.0.0.1", args.port),

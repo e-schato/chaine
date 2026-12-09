@@ -28,6 +28,13 @@ def write_text(path: Path, text: str):
     tmp.replace(path)
 
 
+def replace_book_rows(path: Path, doc_id: str, rows: list[dict]):
+    """Remplace les lignes d'un livre dans un fichier JSONL commun à tous les livres (écriture sûre)."""
+    others = [d for d in read_jsonl(path) if d.get("doc_id") != doc_id] if path.exists() else []
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_text(path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in others + rows))
+
+
 def write_xml(tree, path: Path):
     tmp = path.with_name(path.name + ".part")
     tree.write(str(tmp), encoding="UTF-8", xml_declaration=True)

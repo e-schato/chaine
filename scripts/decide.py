@@ -34,6 +34,7 @@ from PIL import Image
 
 import apply_decisions
 import batch
+from fichiers import replace_book_rows
 from memory import Memory, last_decisions
 from qwen_compare import load, norm
 
@@ -43,34 +44,44 @@ MODEL = "qwen3.5"  # un seul modèle depuis le 2026-12-06 (voir le journal du pr
 TRAIN = ENTRAINEMENT / "ocr"  # exemples pour adapter Qwen plus tard : image de la ligne + texte validé
 
 
-def save_example(doc_id: str, rec: dict, boxes: dict) -> bool:
-    """Garde l'image de la ligne (même cadrage que celui envoyé à Qwen par qwen_check.py) et le
-    texte validé, pour qu'ils survivent à l'archivage ou à la suppression des pages. Seules les
-    décisions humaines comptent ; pour une même ligne, le dernier enregistrement fait foi."""
-    if rec["decision"].startswith("auto") or rec["decision"] == "delete" or rec["line_id"] not in boxes:
+def crop_line(doc_id: str, line_id: str, boxes: dict, out: Path) -> bool:
+    """Image de la ligne, même cadrage que celui envoyé à Qwen par qwen_check.py."""
+    if line_id not in boxes:
         return False
-    name, (x, y, w, h) = boxes[rec["line_id"]]
-    out = TRAIN / doc_id / f"{rec['line_id']}.jpg"
-    if not out.exists():
-        src = OUTPUT / doc_id / "escriptorium" / name
-        if not src.exists():
-            return False
-        pad = max(4, h // 6)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        Image.open(src).convert("RGB").crop((max(0, x - pad), max(0, y - pad), x + w + pad, y + h + pad)).save(out, quality=92)
-    with (TRAIN / "lignes.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"doc_id": doc_id, "line_id": rec["line_id"], "page": rec.get("page"),
-                             "image": f"{doc_id}/{out.name}", "ocr": rec["ocr"], "text": rec["text"],
-                             "decision": rec["decision"], "date": f"{datetime.datetime.now():%Y-%m-%d %H:%M}"},
-                            ensure_ascii=False) + "\n")
+    name, (x, y, w, h) = boxes[line_id]
+    src = OUTPUT / doc_id / "escriptorium" / name
+    if not src.exists():
+        return False
+    pad = max(4, h // 6)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    Image.open(src).convert("RGB").crop((max(0, x - pad), max(0, y - pad), x + w + pad, y + h + pad)).save(out, quality=92)
     return True
 
 
-def backfill_examples(doc_id: str, dec_path: Path) -> int:
-    """Exemples manquants pour les décisions déjà prises (avant la mise en place, ou interface ancienne)."""
-    boxes = line_boxes(doc_id)
-    return sum(save_example(doc_id, d, boxes) for d in last_decisions(dec_path).values()
-               if not (TRAIN / doc_id / f"{d['line_id']}.jpg").exists())
+def ecrire_exemples(doc_id: str, dec_path: Path, boxes: dict | None = None) -> int:
+    """Exemples d'entraînement du livre : une ligne par ligne tranchée par vous, avec l'image de la ligne
+    (source, gardée pour survivre à l'archivage des pages) et la dernière transcription retenue (cible).
+    Ni décisions d'office (personne ne les a validées) ni lignes supprimées. Récrit à chaque décision :
+    seule la version finale reste."""
+    if not dec_path.exists():
+        return 0
+    rows = []
+    for line_id, d in last_decisions(dec_path).items():
+        img = TRAIN / doc_id / f"{line_id}.jpg"
+        if d["decision"] == "delete":
+            img.unlink(missing_ok=True)  # ligne supprimée : rien à apprendre
+            continue
+        if d["decision"].startswith("auto") or not d.get("text"):
+            continue
+        if not img.exists():
+            if boxes is None:
+                boxes = line_boxes(doc_id)
+            if not crop_line(doc_id, line_id, boxes, img):
+                continue
+        rows.append({"doc_id": doc_id, "line_id": line_id, "page": d.get("page"),
+                     "image": f"{doc_id}/{img.name}", "cible": d["text"]})
+    replace_book_rows(TRAIN / "lignes.jsonl", doc_id, rows)
+    return len(rows)
 
 
 def units(ocr: str, text: str):
@@ -324,7 +335,7 @@ def serve(doc_id: str, method: str, path: str, headers, body: bytes = b"", nav: 
             with lock:
                 cases, bk["boxes"], _, _ = prepare(doc_id, dec_path)
                 if not bk["backfill"]:
-                    backfill_examples(doc_id, dec_path)
+                    ecrire_exemples(doc_id, dec_path, bk["boxes"])
                     bk["backfill"] = True
                 decisions = load(dec_path) if dec_path.exists() else {}
             finished = batch.load_state(doc_id).get("fait", {}).get(batch.HUMAN, "")[:16]
@@ -364,7 +375,7 @@ def serve(doc_id: str, method: str, path: str, headers, body: bytes = b"", nav: 
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
         if bk["boxes"] is None:
             bk["boxes"] = line_boxes(doc_id)
-        save_example(doc_id, rec, bk["boxes"])
+        ecrire_exemples(doc_id, dec_path, bk["boxes"])
         batch.unmark(doc_id, [batch.HUMAN, "tei", "qwen_norm", batch.NORM_HUMAN])  # livre rouvert : TEI à refaire
     return 200, "text/plain", b"ok"
 
@@ -403,8 +414,7 @@ def main():
     dec_path = OUTPUT / args.id / "qwen" / "decisions.jsonl"
     dec_path.parent.mkdir(parents=True, exist_ok=True)
     cases, _, n_auto, todo = prepare(args.id, dec_path)
-    if n := backfill_examples(args.id, dec_path):
-        print(f"{n} lignes déjà tranchées ajoutées aux exemples d'entraînement ({TRAIN})")
+    ecrire_exemples(args.id, dec_path)
     _book(args.id)["backfill"] = True
     print(f"{len(cases)} cas, dont {n_auto} tranchés par la mémoire ; {todo} à trancher"
           f" -> http://localhost:{args.port}  (Ctrl-C pour arrêter)\n"
