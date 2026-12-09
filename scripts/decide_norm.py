@@ -39,6 +39,9 @@ from decide import make_handler, units
 from fichiers import read_jsonl, replace_book_rows
 from memory import Memory, last_decisions
 from qwen_compare import norm
+from lxml import etree
+from qwen_norm import orig_text
+from tei_segments import T
 
 from chemins import ROOT, OUTPUT, ENTRAINEMENT, PY
 ETAT = "etat.json"  # norm/etat.json : avancement lu par le tableau de bord
@@ -76,7 +79,7 @@ def write_etat(doc_id: str, mem: Memory):
         cdone = round_decisions(dec_path, "claude")
         etat["claude"] = sum(1 for c in cl if c["key"] not in cdone)
         etat["claude_total"] = len(cl)
-    tmp = dec_path.with_name(ETAT + ".part")
+    tmp = dec_path.with_name(f"{ETAT}.{threading.get_ident()}.part")  # deux requêtes à la fois : un fichier chacune
     tmp.write_text(json.dumps(etat), encoding="utf-8")
     tmp.replace(dec_path.with_name(ETAT))
 
@@ -93,6 +96,12 @@ def refresh_etats(mem: Memory):
 TRAIN = ENTRAINEMENT / "norm"  # exemples pour adapter Qwen (ou M2M100) plus tard
 
 
+def current_origs(doc_id: str) -> set[str] | None:
+    """Textes d'origine des segments de la TEI actuelle (None si pas de TEI)."""
+    tei = OUTPUT / doc_id / f"{doc_id}.tei.xml"
+    return {orig_text(s) for s in etree.parse(str(tei)).getroot().iter(T("seg"))} if tei.exists() else None
+
+
 def ecrire_exemples(doc_id: str) -> int:
     """Exemples d'entraînement du livre : une ligne par segment tranché par vous, avec le texte d'origine
     (source) et la dernière version retenue (cible), celle qui va dans la TEI. Les décisions d'office n'en
@@ -100,8 +109,10 @@ def ecrire_exemples(doc_id: str) -> int:
     dec_path = OUTPUT / doc_id / "norm" / "decisions.jsonl"
     if not dec_path.exists():
         return 0
+    current = current_origs(doc_id)
     rows = [{"doc_id": doc_id, "seg_id": d.get("seg_id"), "source": k, "cible": d["text"]}
-            for k, d in last_decisions(dec_path).items() if not d["decision"].startswith("auto") and d.get("text")]
+            for k, d in last_decisions(dec_path).items() if not d["decision"].startswith("auto") and d.get("text")
+            and (current is None or k in current)]  # pas de phrase dans une transcription abandonnée
     replace_book_rows(TRAIN / "segments.jsonl", doc_id, rows)
     return len(rows)
 
@@ -206,9 +217,12 @@ def claude_cases(doc_id: str) -> list[dict]:
 
 def build_cases(doc_id: str, mem: Memory | None) -> list[dict]:
     path = OUTPUT / doc_id / "norm" / "qwen.jsonl"
+    # qwen.jsonl garde aussi les phrases dans une transcription remplacée depuis (relecture de l'OCR
+    # faite après Qwen) : elles ne sont plus dans la TEI, les trancher ne servirait à rien
+    current = current_origs(doc_id)
     cases = []
     for d in read_jsonl(path):
-        if not d["qwen"] or d["qwen"] == d["reg"]:
+        if not d["qwen"] or d["qwen"] == d["reg"] or (current is not None and d["orig"] not in current):
             continue
         pairs = norm_pairs(d["reg"], d["qwen"])
         if not pairs:
