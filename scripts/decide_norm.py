@@ -34,6 +34,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import batch
+import transcription
 from decide import make_handler, units
 from fichiers import read_jsonl, replace_book_rows
 from memory import Memory, last_decisions
@@ -273,11 +274,16 @@ body{transition:background .2s}body.tranche{background:#f1f8f1}
 .pick{cursor:pointer;outline:2px solid transparent;transition:outline-color .15s}.pick:hover{outline-color:#2a6fd6}
 .btns button{font:15px system-ui;padding:.3em .8em;margin-right:.5em;cursor:pointer;border-radius:4px;border:1px solid #999;background:#fff}
 .btns .ok{background:#2a7a2a;color:#fff;border-color:#2a7a2a}
+#tr{margin:-.3em 0 .8em}.ln{margin:.15em 0}.ln img{display:block;max-width:100%;max-height:64px;border-radius:3px}
+.lt{font:15px/1.4 "Junicode",Georgia,serif;color:#555}.li{font:17px/1.4 "Junicode",Georgia,serif;width:100%;box-sizing:border-box;padding:.15em .4em}
+#tr button{font:14px system-ui;padding:.15em .7em;margin:.3em .4em 0 0;cursor:pointer;border-radius:4px;border:1px solid #999;background:#fff}
+#trm{color:#8a4b00;font-size:14px}
 </style>
 __NAV__
 <div class="bar"><span id="pos"></span><span id="meta"></span><span id="st" class="st"></span></div>
 <div class="bar" id="mem" style="color:#7a5a00"></div>
 <div>Texte d'origine</div><div id="orig" class="t orig"></div>
+<div id="tr"></div>
 <div><span id="blab">Normalisation (M2M100)</span> <small style="color:#888">— cliquer pour la garder</small></div><div id="base" class="t base pick" title="Garder ce texte (O)"></div>
 <div><span id="plab">Proposition (Qwen3.5)</span> <small style="color:#888">— cliquer pour l'accepter</small></div><div id="prop" class="t prop pick" title="Accepter la proposition (A)"></div>
 <div>Verdict</div><div id="verdict" class="t verdict"></div>
@@ -290,7 +296,7 @@ __NAV__
 const post=async u=>{let r;try{r=await fetch(u.url||u,{method:'POST',headers:{'X-Livre':'__ID__'},body:u.body})}catch(e){alert('Le serveur ne répond pas (tableau de bord fermé ?) : rien n’a été enregistré. Relancez-le, puis rechargez cette page.');throw e}
  if(r.status===409){alert('Cette page est restée ouverte sur « __ID__ », mais l’interface sert maintenant un autre livre. Rien n’a été enregistré : rouvrez le livre depuis le tableau de bord.');throw new Error('autre livre')}
  if(!r.ok){alert('Erreur '+r.status+' du serveur : rien n’a été enregistré.');throw new Error(r.status)}return r};
-let C=[],D={},i=0,P='qwen';
+let C=[],D={},i=0,P='qwen',LG={},TRF='';
 const SRC={qwen:'Proposition (Qwen3.5)','mémoire':'Proposition (vos corrections, propagées)',claude:'Proposition (Claude)'};
 const LAB={accept:'Acceptée',kept:'M2M100 gardé',kept_claude:'Texte actuel gardé',edit:'Éditée',auto_accept:'Acceptée par la mémoire',auto_reject:'Écartée d’office'};
 const $=id=>document.getElementById(id);
@@ -305,7 +311,7 @@ function show(){if(!C.length){$('pos').textContent='Aucun cas.';return}
  $('pos').textContent=`${i+1} / ${C.length}`;$('meta').textContent=c.seg_id;
  $('mem').textContent=[...c.hints.map(h=>'mémoire : '+h),...c.removed.map(r=>'écartée : '+r)].join(' · ');
  $('plab').textContent=SRC[c.src||'qwen'];$('blab').textContent=P==='claude'?'Texte actuel (après vos décisions)':'Normalisation (M2M100)';
- $('orig').textContent=c.orig;$('base').innerHTML=o;$('prop').innerHTML=p;
+ $('orig').textContent=c.orig;showLines(c);$('base').innerHTML=o;$('prop').innerHTML=p;
  $('st').textContent=d?'tranché':'pas encore tranché';$('st').className='st '+(d?d.decision:'');
  const v=$('verdict');document.body.classList.toggle('tranche',!!d);
  if(d){v.className='t verdict v-'+d.decision;v.innerHTML=`<span class="lab">${LAB[d.decision==='kept'&&d.passe==='claude'?'kept_claude':d.decision]}</span>${esc(d.text)}`}
@@ -313,13 +319,30 @@ function show(){if(!C.length){$('pos').textContent='Aucun cas.';return}
  $('done').textContent=`${Object.keys(D).length} décidés (dont ${Object.values(D).filter(d=>d.decision.startsWith('auto')).length} d'office)`;$('ed').hidden=true}
 async function save(decision,text){const c=C[i];const r={key:c.key,seg_id:c.seg_id,decision,base:c.base,text,pairs:c.pairs,passe:P,src:c.src||'qwen'};
  await post({url:'decide',body:JSON.stringify(r)});D[c.key]=r;show()}
-document.addEventListener('keydown',e=>{if(!$('ed').hidden){if(e.key==='Enter'){e.preventDefault();save('edit',$('inp').value.replace(/\\s+/g,' ').trim())}
+document.addEventListener('keydown',e=>{if(e.target.classList&&e.target.classList.contains('li')){
+ if(e.key==='Enter'){e.preventDefault();saveLines()}else if(e.key==='Escape'){showLines(C[i])}return}
+ if(!$('ed').hidden){if(e.key==='Enter'){e.preventDefault();save('edit',$('inp').value.replace(/\\s+/g,' ').trim())}
  else if(e.key==='Escape'){$('ed').hidden=true}return}
  const k=e.key.toLowerCase(),c=C[i];
  if(k==='a')save('accept',c.proposal);else if(k==='o')save('kept',c.base);
  else if(k==='e'){e.preventDefault();$('ed').hidden=false;$('inp').value=(D[c.key]||{}).text||c.proposal;fit();$('inp').focus()}
  else if(k==='n'){const j=C.findIndex((x,m)=>m>i&&!D[x.key]);const j0=j>=0?j:C.findIndex(x=>!D[x.key]);if(j0>=0){i=j0;show()}}
  else if(e.key==='ArrowRight'&&i<C.length-1){i++;show()}else if(e.key==='ArrowLeft'&&i>0){i--;show()}});
+const escA=s=>esc(s).replace(/"/g,'&quot;');
+const TRNOTE='Transcription corrigée : elle passera dans la TEI quand vous cliquerez sur « Refaire la TEI » dans le tableau de bord (Qwen n’est pas relancé, vos relectures restent faites).';
+function showLines(c){const L=LG[c.key]||[];
+ $('tr').innerHTML=L.map(l=>`<div class="ln"><img src="img/${encodeURIComponent(l.id)}" alt="" title="page ${l.page}"><span class="lt">${esc(l.text)}</span><input class="li" data-id="${escA(l.id)}" value="${escA(l.text)}" hidden></div>`).join('')
+  +(L.length?`<button id="trb" type="button">Corriger la transcription</button><button id="trs" type="button" hidden>Enregistrer (Entrée)</button><button id="tra" type="button" hidden>Annuler (Échap)</button> <span id="trm">${TRF?TRNOTE:''}</span>`:'');
+ if(!L.length)return;
+ $('trb').onclick=()=>{document.querySelectorAll('#tr .lt').forEach(x=>x.hidden=true);document.querySelectorAll('#tr .li').forEach(x=>x.hidden=false);
+  $('trb').hidden=true;$('trs').hidden=false;$('tra').hidden=false;document.querySelector('#tr .li').focus()};
+ $('trs').onclick=saveLines;$('tra').onclick=()=>showLines(C[i])}
+async function saveLines(){let n=0;
+ for(const inp of document.querySelectorAll('#tr .li')){const id=inp.dataset.id,v=inp.value.replace(/\\s+/g,' ').trim();
+  const old=(LG[C[i].key].find(l=>l.id===id)||{}).text;if(!v||v.normalize('NFC')===(old||'').normalize('NFC'))continue;
+  const r=await (await post({url:'transcription',body:JSON.stringify({line_id:id,text:v})})).json();
+  if(r.change){n++;Object.values(LG).forEach(L=>L.forEach(l=>{if(l.id===id)l.text=v}))}}
+ if(n)TRF='1';showLines(C[i]);if(n)$('trm').textContent=TRNOTE}
 function fit(){const a=$('inp');a.style.height='auto';a.style.height=a.scrollHeight+4+'px'}
 $('inp').addEventListener('input',fit);
 const press=k=>document.dispatchEvent(new KeyboardEvent('keydown',{key:k}));
@@ -330,7 +353,7 @@ $('finish').onclick=async()=>{const left=C.filter(c=>!D[c.key]).length;
  $('finished').textContent=`Normalisation notée terminée : ${r.changed} segments modifiés dans la TEI.`;$('finish').blur()};
 const pick=(id,k)=>$(id).onclick=()=>{if(window.getSelection().isCollapsed&&$('ed').hidden)press(k)};
 pick('prop','a');pick('base','o');
-fetch('cases').then(r=>r.json()).then(j=>{C=j.cases;D=j.decisions;P=j.passe;if(P==='claude')document.title='Passe Claude — '+document.title;if(j.finished)$('finished').textContent='Normalisation notée terminée le '+j.finished+'. Une nouvelle décision la rouvre.';i=Math.max(0,C.findIndex(c=>!D[c.key]));show()});
+fetch('cases').then(r=>r.json()).then(j=>{C=j.cases;D=j.decisions;P=j.passe;LG=j.lignes||{};TRF=j.transcription||'';if(P==='claude')document.title='Passe Claude — '+document.title;if(j.finished)$('finished').textContent='Normalisation notée terminée le '+j.finished+'. Une nouvelle décision la rouvre.';i=Math.max(0,C.findIndex(c=>!D[c.key]));show()});
 </script></html>"""
 
 
@@ -389,11 +412,18 @@ def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes 
                         ecrire_exemples(doc_id)
                         bk["backfill"] = True
                 cases = bk["cases"]
+                lignes = transcription.segment_lines(doc_id)
+                etat_livre = batch.load_state(doc_id)
                 out = {"cases": cases, "decisions": interface_decisions(cases, dec_path, passe), "passe": passe,
-                       "finished": batch.load_state(doc_id).get("fait", {}).get(batch.NORM_HUMAN, "")[:16]}
+                       "finished": etat_livre.get("fait", {}).get(batch.NORM_HUMAN, "")[:16],
+                       "lignes": {c["key"]: lignes.get(c["key"], []) for c in cases},
+                       "transcription": etat_livre.get(transcription.FLAG, "")}
             mem.write_tsv()
             write_etat(doc_id, mem)
             return 200, js, json.dumps(out, ensure_ascii=False).encode()
+        if path.startswith("/img/"):  # image d'une ligne de l'OCR
+            png = transcription.line_png(doc_id, path[5:])
+            return (200, "image/png", png) if png else (404, "text/plain", b"ligne inconnue")
         return 404, "text/plain", b"introuvable"
     if headers.get("X-Livre") != doc_id:  # page restée ouverte sur un autre livre : on n'écrit rien
         return 409, "text/plain", "page d'un autre livre".encode()
@@ -406,6 +436,14 @@ def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes 
                 batch.mark(doc_id, batch.NORM_HUMAN, None, 0)
         refresh_etats(_memory())  # vos corrections peuvent créer des propositions dans d'autres livres
         return 200, js, json.dumps({"ok": r.returncode == 0, "changed": int(m.group(1)) if m else 0}).encode()
+    if path == "/transcription":  # correction de la transcription d'une ligne (TEI à refaire)
+        r = json.loads(body)
+        with lock:
+            try:
+                res = transcription.corriger(doc_id, r["line_id"], r["text"])
+            except ValueError as e:
+                return 400, "text/plain", str(e).encode()
+        return 200, js, json.dumps(res).encode()
     if path != "/decide":
         return 404, "text/plain", b"introuvable"
     rec = json.loads(body)

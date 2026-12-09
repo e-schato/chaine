@@ -52,7 +52,7 @@ def rattacher(old_root, new_root, doc_id: str) -> int:
     for i, txt in new.items():
         o = old.get(i)
         if o and o != txt and o in known and txt not in known and o not in new.values() \
-                and difflib.SequenceMatcher(None, o, txt).ratio() >= 0.9:
+                and difflib.SequenceMatcher(None, o, txt, autojunk=False).ratio() >= 0.9:
             mapping[o] = txt
     if not mapping:
         return 0

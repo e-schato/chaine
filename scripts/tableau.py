@@ -30,6 +30,7 @@ import decide
 import decide_norm
 import essai_exemples_norm
 import publier
+import transcription
 import sauvegarder
 from fetch_manifests import target
 
@@ -198,6 +199,7 @@ def book_state(doc_id: str, pages: int | None, publies: dict | None = None) -> d
             "dec_norm": count_lines(out / "norm" / "decisions.jsonl"),
             "norm_etat": read_json(out / "norm" / "etat.json"),
             "tei": (out / f"{doc_id}.tei.xml").exists(), "onedrive": out.is_symlink(),
+            "transcription": st.get(transcription.FLAG, ""),
             "publie": publies.get(doc_id) if publies else None}
 
 
@@ -538,6 +540,10 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
         return {"message": enqueue(doc_id, CHAIN, "traitement")}
     if action == "suite":  # bouton « Livre terminé » de decide.py
         return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI et normalisation")}
+    if action == "tei_transcription":  # transcription corrigée depuis la normalisation : TEI seule
+        batch.unmark(doc_id, ["tei"])
+        transcription.clear_flag(doc_id)
+        return {"message": enqueue(doc_id, "tei", "TEI refaite (transcription corrigée)")}
     if action == "tei":  # refaire la TEI (et la relecture des segments changés)
         batch.unmark(doc_id, ["tei", "qwen_norm", batch.NORM_HUMAN])
         return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI refaite")}
@@ -761,6 +767,7 @@ function statut(r,b){const id=r.doc_id,f=b.fait,E=Object.keys(b.erreurs).filter(
  if(f.qwen&&!f.tranche){const e=b.ocr_etat;return["h","à vous : relecture de l'OCR"+(e?` (${e.par_vous} / ${e.a_vous})`:"")]}
  if(npend(b)){const e=b.norm_etat||{};return["h","à vous : relecture de la normalisation"+(e.a_vous!==undefined?` (${e.par_vous} / ${e.a_vous})`:"")]}
  const c=b.norm_etat||{};if(c.claude>0)return["h",`à vous : propositions de Claude (${c.claude_total-c.claude} / ${c.claude_total})`];
+ if(b.transcription)return["h","à vous : transcription corrigée, TEI à refaire"];
  if(f.tranche_norm)return["f","terminé"+(b.onedrive?" · sur OneDrive":"")];
  if(f.tranche)return["","prêt : TEI et normalisation à calculer"];
  if(f.images)return["",f.qwen?"":"prêt à calculer (hors ligne)"];
@@ -791,6 +798,7 @@ function nextAct(id,b){const f=b.fait,e=b.norm_etat||{};const qpos=S.file.attent
  if(f.qwen&&!f.tranche)return["decide_ocr",b.dec_ocr_vous?"Reprendre l'OCR":"Relire l'OCR","À vous : relire les propositions de Qwen",1];
  if(npend(b))return["decide_norm",e.par_vous?"Reprendre la norm.":"Relire la norm.","À vous : relire la normalisation",1];
  if(e.claude)return["decide_claude","Propositions Claude","À vous : trancher les propositions de Claude",1];
+ if(b.transcription)return["tei_transcription","Refaire la TEI","Transcription corrigée pendant la normalisation (le "+b.transcription+") : la reporter dans la TEI, sans relancer Qwen ni rouvrir vos relectures",1];
  if(!f.images&&!S.reseau)return["","Traiter","Hors ligne : les images de ce livre ne sont pas encore téléchargées. Il faut Internet pour le traiter.",-1];
  if(!f.qwen||(f.tranche&&!f.qwen_norm))return["traiter","Traiter",f.images?"Faire maintenant tout ce qui reste pour ce livre":"Télécharger les images puis faire tout ce qui reste pour ce livre",1];
  return null}
@@ -924,11 +932,13 @@ function drawFiche(){const id=FID;if(!id||!S)return;const r=T[id]||{doc_id:id,ti
   +`<tr><td>Normalisation tranchée par vous</td><td>${f.tranche_norm?"fait le "+esc(f.tranche_norm):'<span class="id">à faire</span>'}</td></tr>`;
  const rel=[eo?`OCR : ${eo.par_vous} / ${eo.a_vous} cas tranchés par vous (${eo.cas} propositions de Qwen)`:f.tranche?`OCR : terminé (${b.dec_ocr} décisions)`:"",
   en.a_vous!==undefined?`Normalisation : ${en.par_vous} / ${en.a_vous} cas tranchés par vous (${en.cas} propositions)${en.propagation?`, dont ${en.propagation} issues de vos corrections`:""}`:"",
+  b.transcription?`<b>Transcription corrigée le ${esc(b.transcription)} : TEI à refaire</b>`:"",
   en.claude_total?`Passe Claude : ${en.claude_total-en.claude} / ${en.claude_total} propositions tranchées`:S.claude_demandes[id]!==undefined?`Passe Claude demandée le ${esc(S.claude_demandes[id])}`:""].filter(Boolean);
  const acts=[actBtn(id,nextAct(id,b),""),
   f.qwen?A("decide_ocr","Relecture OCR","Ouvrir l'interface de décision OCR"):"",
   f.qwen_norm?A("decide_norm","Relecture norm.","Ouvrir l'interface de décision de la normalisation"):"",
   en.claude_total?A("decide_claude","Propositions Claude","Ouvrir les propositions de Claude"):"",
+  b.transcription?A("tei_transcription","Refaire la TEI (transcription)","Reporter dans la TEI la transcription corrigée pendant la normalisation, sans relancer Qwen ni rouvrir vos relectures"):"",
   f.qwen_norm&&!en.claude_total?(S.claude_demandes[id]!==undefined?A("annuler_claude","Annuler la passe Claude"):A("demander_claude","Demander une passe Claude","Claude relira la normalisation quand vous le lui direz ; vous trancherez ses propositions")):"",
   f.tranche&&!b.en_cours.length?A("tei","Refaire la TEI","Régénérer la TEI et relire les segments changés"):"",
   b.tei&&f.tranche&&!b.en_cours.length?`<button title="Copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)" onclick="publier('${esc(id)}')">${b.publie?"Republier ("+esc(b.publie)+")":"Publier"}</button>`:"",
