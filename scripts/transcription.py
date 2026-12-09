@@ -11,6 +11,7 @@ bord propose de refaire la TEI, sans relancer Qwen ni rouvrir les relectures.
 from __future__ import annotations
 
 import datetime
+import difflib
 import io
 import json
 import re
@@ -78,12 +79,21 @@ def segment_lines(doc_id: str) -> dict[str, list[dict]]:
     out, cur = {}, 0
     for seg in etree.parse(str(tei)).getroot().iter(T("seg")):
         found = []
-        for frag in _fragments(seg):
+        for k, frag in enumerate(_fragments(seg)):
             f = _n(frag)
             # le morceau est dans la ligne (début ou fin de ligne partagée avec la phrase voisine),
-            # ou la ligne dans le morceau (lettrine collée au premier mot)
-            hit = next((i for i in range(cur, min(cur + 60, len(lines)))
+            # ou la ligne dans le morceau (lettrine collée au premier mot). Seul le premier morceau peut
+            # être sur la ligne où finit la phrase précédente ; les suivants sont sur des lignes nouvelles
+            # (sinon un mot rejeté seul à la ligne, « membre », serait retrouvé dans la ligne du dessus)
+            start = cur if k == 0 or not found else cur + 1
+            hit = next((i for i in range(start, min(start + 60, len(lines)))
                         if f in norm[i] or (len(norm[i]) > 3 and norm[i] in f)), None)
+            if hit is None:  # transcription corrigée depuis la TEI : ligne la plus proche, si elle l'est assez
+                cands = range(start, min(start + 8, len(lines)))
+                best = max(cands, key=lambda i: difflib.SequenceMatcher(None, f, norm[i], autojunk=False).ratio(),
+                           default=None)
+                if best is not None and difflib.SequenceMatcher(None, f, norm[best], autojunk=False).ratio() >= 0.8:
+                    hit = best
             if hit is None:
                 continue
             cur = hit  # la phrase suivante peut commencer sur la même ligne
