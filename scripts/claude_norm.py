@@ -62,8 +62,12 @@ def current_text(doc_id: str) -> list[dict]:
     """Segments du livre avec leur texte actuel : dernière décision (toutes passes), sinon M2M100."""
     norm = OUTPUT / doc_id / "norm"
     dec = last_decisions(norm / "decisions.jsonl")
+    from decide_norm import current_origs
+    current = current_origs(doc_id)  # sans les phrases d'une transcription remplacée depuis
     out = []
     for d in read_jsonl(norm / "qwen.jsonl"):
+        if current is not None and d["orig"] not in current:
+            continue
         cur = dec[d["orig"]]["text"] if d["orig"] in dec else d["reg"]
         out.append({"seg_id": d["seg_id"], "orig": d["orig"], "actuel": cur})
     return out
