@@ -188,6 +188,7 @@ def main():
         else:
             pb.set("facs", img)
 
+    out = args.out / args.id / f"{args.id}.tei.xml"
     n_segs = segment_tree(root, args.id, make_normalizer(args.norm))
     if args.norm != "none":
         ed = root.find(f"{T('teiHeader')}/{T('encodingDesc')}")
@@ -202,11 +203,12 @@ def main():
     print(f"{n_segs} segments")
     if args.norm != "none":
         # décisions déjà prises dans decide_norm.py : reportées à chaque régénération
-        from apply_norm import apply_decisions
+        from apply_norm import apply_decisions, rattacher
+        if out.exists() and (n := rattacher(ET.parse(str(out)).getroot(), root, args.id)):
+            print(f"décisions de normalisation rattachées au texte corrigé : {n} segment(s)")
         if stats := apply_decisions(root, args.id):
             print(f"décisions de normalisation reportées : {dict(stats)}")
 
-    out =args.out / args.id / f"{args.id}.tei.xml"
     write_tei(tree, out)
     print(f"TEI écrit : {out} ({len(alto_files)} pages)")
 

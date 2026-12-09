@@ -10,11 +10,14 @@ Usage : .venv/bin/python scripts/apply_norm.py --id histoireampleett00lach
 from __future__ import annotations
 
 import argparse
+import difflib
+import json
 from collections import Counter
 from pathlib import Path
 
 from lxml import etree
 
+from fichiers import read_jsonl, write_text
 from memory import last_decisions
 from qwen_norm import orig_text
 from tei_segments import T
@@ -32,6 +35,44 @@ def declare_resp(root):
     etree.SubElement(resp_stmt, T("resp")).text = (
         "Relecture humaine de la normalisation, sur propositions de Qwen3.5-9B (interface decide_norm.py)")
     etree.SubElement(resp_stmt, T("name")).text = "e-scato"
+
+
+def rattacher(old_root, new_root, doc_id: str) -> int:
+    """Une correction de l'OCR change le texte d'origine d'un segment, donc la clé de ses décisions de
+    normalisation : sans rattachement, elles ne retrouveraient plus leur segment et la TEI régénérée
+    reprendrait la normalisation automatique. On compare l'ancienne TEI et la nouvelle segment par segment
+    (même xml:id, texte très proche, par exemple « ayat » devenu « ayãt ») et on renomme la clé dans les
+    fichiers de normalisation du livre. Renvoie le nombre de segments rattachés."""
+    xid = "{http://www.w3.org/XML/1998/namespace}id"
+    old = {s.get(xid): orig_text(s) for s in old_root.iter(T("seg"))}
+    new = {s.get(xid): orig_text(s) for s in new_root.iter(T("seg"))}
+    norm = OUTPUT / doc_id / "norm"
+    known = set(last_decisions(norm / "decisions.jsonl"))
+    mapping = {}
+    for i, txt in new.items():
+        o = old.get(i)
+        if o and o != txt and o in known and txt not in known and o not in new.values() \
+                and difflib.SequenceMatcher(None, o, txt).ratio() >= 0.9:
+            mapping[o] = txt
+    if not mapping:
+        return 0
+    for name in ("decisions.jsonl", "qwen.jsonl", "claude.jsonl"):
+        path = norm / name
+        if not path.exists():
+            continue
+        rows = read_jsonl(path)
+        for r in rows:
+            for k in ("key", "orig"):
+                if r.get(k) in mapping:
+                    r[k] = mapping[r[k]]
+        write_text(path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    path = norm / "pour_claude.tsv"
+    if path.exists():
+        txt = path.read_text(encoding="utf-8")
+        for o, n in mapping.items():
+            txt = txt.replace(o, n)
+        write_text(path, txt)
+    return len(mapping)
 
 
 def apply_decisions(root, doc_id: str) -> Counter:
