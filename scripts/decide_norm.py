@@ -13,7 +13,8 @@ de Qwen, ou écartés d'office). Ces cas ne sont jamais tranchés d'office : vou
 Passe Claude à la demande (--passe claude) : propositions écrites dans norm/claude.jsonl par
 scripts/claude_norm.py, relues dans la même interface ; voir README.
 
-Raccourcis : A accepter · O garder M2M100 · E éditer (Entrée valide) · → / ← naviguer.
+Raccourcis : A accepter · O garder le texte du dessus (M2M100 ; texte actuel dans la passe Claude) · E éditer
+(Entrée valide) · → / ← naviguer.
 Décisions : output/<id>/norm/decisions.jsonl, clé = texte d'origine du segment (stable si la
 TEI est régénérée). Report dans la TEI : scripts/apply_norm.py (fait aussi par make_tei.py).
 
@@ -92,26 +93,47 @@ def refresh_etats(mem: Memory):
 TRAIN = ENTRAINEMENT / "norm"  # exemples pour adapter Qwen (ou M2M100) plus tard
 
 
+def m2m100_outputs(doc_id: str) -> dict:
+    """Sortie de M2M100 par segment (texte d'origine -> <reg> d'avant toute décision), d'après norm/qwen.jsonl."""
+    path = OUTPUT / doc_id / "norm" / "qwen.jsonl"
+    return {d["orig"]: d["reg"] for d in read_jsonl(path)} if path.exists() else {}
+
+
+def example(doc_id: str, rec: dict, case: dict | None, m2m: dict) -> dict:
+    """Exemple d'entraînement tiré d'une décision humaine.
+    m2m100 : sortie de M2M100 ; source : qui a fait la proposition (qwen, mémoire = vos corrections propagées,
+    claude) ; depart : texte auquel elle s'appliquait (M2M100, ou texte déjà corrigé dans la passe Claude) ;
+    proposition : ce qui vous a été proposé ; qwen : la proposition, seulement quand elle vient de Qwen."""
+    source = rec.get("src") or (case or {}).get("src") or ("claude" if rec.get("passe") == "claude" else "qwen")
+    proposition = case["proposal"] if case else None
+    return {"doc_id": doc_id, "seg_id": rec.get("seg_id"), "orig": rec["key"],
+            "m2m100": m2m.get(rec["key"], None if source == "claude" else rec["base"]),
+            "source": source, "depart": rec["base"], "proposition": proposition,
+            "qwen": proposition if source == "qwen" else None,
+            "text": rec["text"], "decision": rec["decision"], "date": f"{datetime.datetime.now():%Y-%m-%d %H:%M}"}
+
+
 def save_example(doc_id: str, rec: dict, case: dict | None):
-    """Garde une décision humaine comme exemple : texte d'origine, normalisation de M2M100,
-    proposition de Qwen, texte validé. Pour un même segment, le dernier enregistrement fait foi."""
+    """Garde une décision humaine comme exemple (voir example()). Pour un même segment, le dernier
+    enregistrement fait foi."""
     if rec["decision"].startswith("auto"):
         return False
     TRAIN.mkdir(parents=True, exist_ok=True)
     with (TRAIN / "segments.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"doc_id": doc_id, "seg_id": rec.get("seg_id"), "orig": rec["key"], "m2m100": rec["base"],
-                             "qwen": case["proposal"] if case else None, "text": rec["text"],
-                             "decision": rec["decision"], "date": f"{datetime.datetime.now():%Y-%m-%d %H:%M}"},
-                            ensure_ascii=False) + "\n")
+        fh.write(json.dumps(example(doc_id, rec, case, m2m100_outputs(doc_id)), ensure_ascii=False) + "\n")
     return True
 
 
 def backfill_examples(doc_id: str, dec_path: Path, cases: list[dict]) -> int:
-    """Exemples manquants pour les décisions déjà prises."""
+    """Exemples manquants pour les décisions déjà prises (cases : cas de la passe qwen)."""
     path = TRAIN / "segments.jsonl"
     saved = {d["orig"] for d in read_jsonl(path) if d["doc_id"] == doc_id} if path.exists() else set()
+    todo = {k: d for k, d in last_decisions(dec_path).items() if k not in saved}
     by_key = {c["key"]: c for c in cases}
-    return sum(save_example(doc_id, d, by_key.get(k)) for k, d in last_decisions(dec_path).items() if k not in saved)
+    claude = ({c["key"]: c for c in claude_cases(doc_id)}
+              if any(d.get("passe") == "claude" for d in todo.values()) else {})
+    return sum(save_example(doc_id, d, (claude if d.get("passe") == "claude" else by_key).get(k))
+               for k, d in todo.items())
 
 
 def _w(word: str) -> str:
@@ -287,7 +309,7 @@ const post=async u=>{let r;try{r=await fetch(u.url||u,{method:'POST',headers:{'X
  if(!r.ok){alert('Erreur '+r.status+' du serveur : rien n’a été enregistré.');throw new Error(r.status)}return r};
 let C=[],D={},i=0,P='qwen';
 const SRC={qwen:'Proposition (Qwen3.5)','mémoire':'Proposition (vos corrections, propagées)',claude:'Proposition (Claude)'};
-const LAB={accept:'Acceptée',kept:'M2M100 gardé',edit:'Éditée',auto_accept:'Acceptée par la mémoire',auto_reject:'Écartée d’office'};
+const LAB={accept:'Acceptée',kept:'M2M100 gardé',kept_claude:'Texte actuel gardé',edit:'Éditée',auto_accept:'Acceptée par la mémoire',auto_reject:'Écartée d’office'};
 const $=id=>document.getElementById(id);
 function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
 function diff(a,b){a=a.normalize('NFC').split(' ');b=b.normalize('NFC').split(' ');const m=a.length,n=b.length,L=[...Array(m+1)].map(()=>Array(n+1).fill(0));
@@ -303,7 +325,7 @@ function show(){if(!C.length){$('pos').textContent='Aucun cas.';return}
  $('orig').textContent=c.orig;$('base').innerHTML=o;$('prop').innerHTML=p;
  $('st').textContent=d?'tranché':'pas encore tranché';$('st').className='st '+(d?d.decision:'');
  const v=$('verdict');document.body.classList.toggle('tranche',!!d);
- if(d){v.className='t verdict v-'+d.decision;v.innerHTML=`<span class="lab">${LAB[d.decision]}</span>${esc(d.text)}`}
+ if(d){v.className='t verdict v-'+d.decision;v.innerHTML=`<span class="lab">${LAB[d.decision==='kept'&&d.passe==='claude'?'kept_claude':d.decision]}</span>${esc(d.text)}`}
  else{v.className='t verdict';v.textContent='Pas encore tranché : A, O ou E pour trancher, flèches pour passer'}
  $('done').textContent=`${Object.keys(D).length} décidés (dont ${Object.values(D).filter(d=>d.decision.startsWith('auto')).length} d'office)`;$('ed').hidden=true}
 async function save(decision,text){const c=C[i];const r={key:c.key,seg_id:c.seg_id,decision,base:c.base,text,pairs:c.pairs,passe:P,src:c.src||'qwen'};
@@ -320,7 +342,7 @@ $('inp').addEventListener('input',fit);
 const press=k=>document.dispatchEvent(new KeyboardEvent('keydown',{key:k}));
 document.querySelectorAll('.btns button').forEach(b=>b.onclick=()=>{b.blur();press(b.dataset.k)});
 $('finish').onclick=async()=>{const left=C.filter(c=>!D[c.key]).length;
- if(!confirm(`Noter la normalisation de ce livre comme terminée ?${left?` (${left} cas non tranchés garderont M2M100)`:''}\nLes décisions sont reportées dans la TEI.`))return;
+ if(!confirm(`Noter la normalisation de ce livre comme terminée ?${left?` (${left} cas non tranchés garderont ${P==='claude'?'le texte actuel':'M2M100'})`:''}\nLes décisions sont reportées dans la TEI.`))return;
  const r=await (await post('finish')).json();
  $('finished').textContent=`Normalisation notée terminée : ${r.changed} segments modifiés dans la TEI.`;$('finish').blur()};
 const pick=(id,k)=>$(id).onclick=()=>{if(window.getSelection().isCollapsed&&$('ed').hidden)press(k)};

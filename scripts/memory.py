@@ -2,7 +2,9 @@
 
 La mémoire n'est pas un fichier qu'on incrémente : elle est recalculée à partir de toutes
 les décisions humaines enregistrées (output/*/qwen/decisions.jsonl, dernière décision par
-ligne), ce qui évite tout double comptage. Les décisions automatiques (« auto_… ») ne sont
+ligne et par passe), ce qui évite tout double comptage. Une même ligne peut être tranchée dans deux
+passes (normalisation : relecture de Qwen, puis passe Claude partant du texte déjà corrigé) : ce sont
+deux décisions distinctes, et la seconde n'efface pas ce que la première a appris. Les décisions automatiques (« auto_… ») ne sont
 pas comptées, pour que la mémoire ne se renforce pas elle-même.
 Une copie lisible est écrite dans memoire/<nom>.tsv (paire, acceptations, refus).
 
@@ -25,10 +27,20 @@ SHORT = 3
 
 
 def last_decisions(path: Path) -> dict:
+    """Dernière décision par ligne, toutes passes confondues : c'est elle qui donne le texte final."""
     out = {}
     if path.exists():
         for d in read_jsonl(path):
             out[d.get("key") or d["line_id"]] = d  # key : segments de normalisation
+    return out
+
+
+def last_decisions_by_round(path: Path) -> dict:
+    """Dernière décision par ligne et par passe (« qwen » par défaut) : ce que la mémoire apprend."""
+    out = {}
+    if path.exists():
+        for d in read_jsonl(path):
+            out[(d.get("key") or d["line_id"], d.get("passe", "qwen"))] = d
     return out
 
 
@@ -39,7 +51,7 @@ class Memory:
         self.name, self.pairs_of = name, pairs_of
         self.counts: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [acceptées, refusées]
         for path in sorted(OUTPUT.glob(pattern)):
-            for d in last_decisions(path).values():
+            for d in last_decisions_by_round(path).values():
                 self.add(d)
 
     def add(self, d: dict):

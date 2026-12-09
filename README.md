@@ -60,7 +60,7 @@ Tous les chemins sont définis dans `scripts/chemins.py`. Les variables `CHAINE_
 | Chemin | Rôle |
 | --- | --- |
 | `ocr/` | Image de chaque ligne tranchée à la main (même cadrage que celui vu par Qwen) et texte validé (`lignes.jsonl`, le dernier enregistrement d'une ligne fait foi) |
-| `norm/` | `segments.jsonl` : texte d'origine, M2M100, proposition de Qwen, texte validé |
+| `norm/` | `segments.jsonl` : texte d'origine, sortie de M2M100, proposition (et sa source : Qwen, vos corrections propagées ou Claude), texte validé ; le dernier enregistrement d'un segment fait foi |
 
 ## Installation
 
