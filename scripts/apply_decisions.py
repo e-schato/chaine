@@ -41,7 +41,9 @@ def apply(doc_id: str) -> tuple[Counter, int]:
         if (raw / xml.name).exists():
             here = {tl.get("ID") for tl in tree.iter(f"{ALTO}TextLine")}
             gone = {tl.get("ID") for tl in etree.parse(str(raw / xml.name)).iter(f"{ALTO}TextLine")} - here
-            if any(decisions.get(i, {}).get("decision") != "delete" for i in gone):
+            # une ligne absente sans décision a été retirée par une autre étape (lettrines) : on ne repart pas
+            # de l'ALTO brut, ce qui déferait ces corrections ; seulement si vous avez rétabli une ligne supprimée
+            if any(i in decisions and decisions[i]["decision"] != "delete" for i in gone):
                 tree = etree.parse(str(raw / xml.name))  # ligne supprimée puis rétablie : on repart de l'ALTO brut
                 dirty = True
         for tl in list(tree.iter(f"{ALTO}TextLine")):
