@@ -249,7 +249,7 @@ def build_cases(doc_id: str, mem: Memory | None) -> list[dict]:
         by_key = {c["key"]: i for i, c in enumerate(cases)}
         for d in read_jsonl(path):
             key = d["orig"]
-            if key in seen or not d["reg"]:
+            if key in seen or not d["reg"] or (current is not None and key not in current):
                 continue
             i = by_key.get(key)
             if i is not None and cases[i]["auto"] != "auto_reject":
