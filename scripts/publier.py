@@ -9,7 +9,7 @@
 Identifiant public (nom du fichier TEI, adresse de la page sur le site) :
   - ustc-<n°> si le livre a une notice USTC : celle de l'Excel (ou de data/notices_choisies.tsv),
     ou un n° trouvé à la main, noté dans data/ustc_ajoutes.tsv ;
-  - sinon escato-<NNNN>, attribué une fois pour toutes, et seulement si l'on confirme que le livre
+  - sinon eschato-<NNNN>, attribué une fois pour toutes, et seulement si l'on confirme que le livre
     est absent de l'USTC.
 Un identifiant publié ne change plus : republier un livre (après corrections) garde son identifiant.
 
@@ -149,7 +149,7 @@ def readme(corpus: Path) -> None:
 Éditions TEI des libelles du projet {PROJET} (eschatologie et présence de l'Apocalypse dans les textes du XVIe siècle).
 
 - `tei/` : une TEI par texte, nommée d'après son identifiant : `ustc-<n°>` (notice de l'Universal Short Title
-  Catalogue) ou `escato-<n°>` pour un texte absent de l'USTC. Un identifiant ne change jamais.
+  Catalogue) ou `eschato-<n°>` pour un texte absent de l'USTC. Un identifiant ne change jamais.
 - `catalogue.csv` : liste des textes, produite à partir des en-têtes TEI.
 
 Le texte est découpé en segments `<seg>`, chacun sous deux formes : diplomatique (`<orig>`, avec fins de ligne et
@@ -249,6 +249,12 @@ def verifier(root) -> None:
 
 
 # --------------------------------------------------------------------------- publication
+def prochain_hors_ustc(identifiants) -> str:
+    """Numéro suivant pour un texte absent de l'USTC : eschato-0001, eschato-0002…"""
+    nums = [int(m.group(1)) for i in identifiants if (m := re.fullmatch(r"eschato-(\d+)", i))]
+    return f"eschato-{max(nums, default=0) + 1:04d}"
+
+
 def publier(doc_id: str, ustc: int | None = None, hors_ustc: bool = False, corpus: Path | None = None) -> dict:
     corpus = corpus or CORPUS_LIBELLES
     src = OUTPUT / doc_id / f"{doc_id}.tei.xml"
@@ -282,11 +288,10 @@ def publier(doc_id: str, ustc: int | None = None, hors_ustc: bool = False, corpu
             raise Refus(f"{ident} est déjà publié pour une autre numérisation ({autre}) : deux exemplaires de la "
                         "même édition. À trancher à la main.")
     elif hors_ustc:
-        nums = [int(i[7:]) for i in reg.values() if re.fullmatch(r"escato-\d+", i)]
-        ident = f"escato-{max(nums, default=0) + 1:04d}"
+        ident = prochain_hors_ustc(reg.values())
     else:
         raise Refus(f"{doc_id} n'a pas de n° USTC. Cherchez le livre sur ustc.ac.uk : s'il y est, publiez avec son "
-                    "n° ; sinon, confirmez qu'il est absent de l'USTC : il recevra un numéro escato-NNNN, définitif.")
+                    "n° ; sinon, confirmez qu'il est absent de l'USTC : il recevra un numéro eschato-NNNN, définitif.")
 
     dest = tei_dir(corpus) / f"{ident}.xml"
     historique = []
@@ -316,7 +321,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--id", help="identifiant du livre dans la chaîne (dossier travail/output/<id>)")
     ap.add_argument("--ustc", type=int, help="n° USTC trouvé à la main (livre sans n° dans l'Excel)")
-    ap.add_argument("--hors-ustc", action="store_true", help="le livre est absent de l'USTC : numéro escato-NNNN")
+    ap.add_argument("--hors-ustc", action="store_true", help="le livre est absent de l'USTC : numéro eschato-NNNN")
     ap.add_argument("--liste", action="store_true", help="livres publiés")
     ap.add_argument("--catalogue", action="store_true", help="refaire catalogue.csv")
     args = ap.parse_args()

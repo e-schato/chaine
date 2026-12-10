@@ -150,3 +150,12 @@ def test_ligne_incomplete_hors_des_exemples():
     (TRAIN / doc / "l1.jpg").write_bytes(b"x")
     assert ecrire_exemples(doc, p) == 0
     assert not (TRAIN / doc / "l1.jpg").exists()
+
+
+# ---------------------------------------------------------------- publication
+
+def test_identifiant_hors_ustc():
+    # 2026-12-10 : projet renommé e-schato, préfixe eschato- (8 caractères, plus 7)
+    from publier import prochain_hors_ustc
+    assert prochain_hors_ustc(["ustc-3853"]) == "eschato-0001"
+    assert prochain_hors_ustc(["ustc-3853", "eschato-0009", "eschato-0012"]) == "eschato-0013"

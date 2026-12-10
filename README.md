@@ -96,7 +96,7 @@ Dessous, le **Corpus** : recherche, filtres et tableau de toutes les notices (la
 
 **Publier** (fiche du livre, une fois l'OCR tranché) : copie la TEI nettoyée dans le dépôt du corpus (`../corpus-libelles/tei/`) et refait `catalogue.csv` (`scripts/publier.py`). Ça ne prend qu'un instant, sans passer par la file d'attente. Le tableau de bord reste l'outil de travail ; le site e-schato (dépôt `site/`) ne fait que lire le corpus publié.
 - **Nettoyage** : la TEI publiée perd la note et le lien de secours de l'Excel, ainsi que la mention « document de travail ». Elle reçoit le nom du projet, la licence CC BY 4.0, un identifiant public, l'identifiant de la numérisation (`<idno type="scan">`) et une ligne dans `revisionDesc`. Le texte est inchangé.
-- **Identifiant public** : `ustc-<n°>` si le livre a une notice USTC. Sans n° dans l'Excel, le bouton demande de le chercher sur ustc.ac.uk : le n° saisi est noté dans `data/ustc_ajoutes.tsv`. Si le livre est absent de l'USTC, il reçoit `escato-<NNNN>`, après confirmation. **Un identifiant publié ne change plus** : « Republier » garde le même.
+- **Identifiant public** : `ustc-<n°>` si le livre a une notice USTC. Sans n° dans l'Excel, le bouton demande de le chercher sur ustc.ac.uk : le n° saisi est noté dans `data/ustc_ajoutes.tsv`. Si le livre est absent de l'USTC, il reçoit `eschato-<NNNN>`, après confirmation. **Un identifiant publié ne change plus** : « Republier » garde le même.
 - **Avertissements** : le bouton prévient si des propositions de Claude ou la normalisation restent à trancher.
 - **GitHub** : rien n'est committé ni envoyé ; c'est à faire à la main dans `../corpus-libelles`.
 

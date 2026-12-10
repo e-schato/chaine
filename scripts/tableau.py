@@ -903,10 +903,10 @@ function sauver(){if(confirm("Sauvegarder maintenant vers OneDrive ?\nDécisions
 function publier(id){const r=T[id]||{},b=S.livres[id],extra={};
  if(b.publie){if(!confirm(`Republier ${id} sous ${b.publie} ?\nLa TEI publiée est remplacée par la TEI actuelle, nettoyée. L'identifiant ne change pas.`))return}
  else if(r.ustc){if(!confirm(`Publier ${id} sous l'identifiant ustc-${r.ustc} ?\nLa TEI nettoyée (sans note ni lien de secours de l'Excel) est copiée dans le dépôt du corpus. Un identifiant publié ne change plus.`))return}
- else{const u=prompt(`${id} n'a pas de n° USTC dans l'Excel.\nCherchez le livre sur ustc.ac.uk et saisissez son n°.\nLaissez vide s'il est absent de l'USTC : il recevra un numéro escato-NNNN.\nUn identifiant publié ne change plus.`,"");if(u===null)return;
+ else{const u=prompt(`${id} n'a pas de n° USTC dans l'Excel.\nCherchez le livre sur ustc.ac.uk et saisissez son n°.\nLaissez vide s'il est absent de l'USTC : il recevra un numéro eschato-NNNN.\nUn identifiant publié ne change plus.`,"");if(u===null)return;
   const v=u.trim().replace(/^ustc[- ]?/i,"");
   if(v){if(!/^\d+$/.test(v)){alert("N° USTC : des chiffres seulement.");return}extra.ustc=+v}
-  else{if(!confirm(`Confirmer que ${id} est absent de l'USTC ?\nIl sera publié sous un numéro escato-NNNN, définitif.`))return;extra.hors_ustc=true}}
+  else{if(!confirm(`Confirmer que ${id} est absent de l'USTC ?\nIl sera publié sous un numéro eschato-NNNN, définitif.`))return;extra.hors_ustc=true}}
  const cl=(b.norm_etat||{}).claude||0;if(cl&&!confirm(`${cl} proposition(s) de Claude ne sont pas encore tranchées. Publier quand même ?`))return;
  if(!b.fait.tranche_norm&&!confirm("Vous n'avez pas encore tranché la normalisation de ce livre (le site l'indiquera « automatique »). Publier quand même ?"))return;
  act("publier",id,extra)}
