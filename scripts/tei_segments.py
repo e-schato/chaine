@@ -19,10 +19,10 @@ MAX_LEN = 300
 # Zones LADaS à ne pas segmenter ni normaliser, sous leur forme TEI (cf. LADAS2TEI mappings.py) :
 # MusicZone (notatedMusic), Numbering/QuireMarks/RunningTitle/DigitizationArtefact (fw, milestone),
 # Seal/Stamp (stamp), Table/Graphic/Graphic-Decoration (figure, et tout ce qu'elles contiennent),
-# Damage (damage), DropCapital (hi rend="drop-capital"), TitlePage (div type="titlePage"),
-# MarginTextZone-ManuscriptAddendum (note type="handwritten").
+# Damage (damage), DropCapital (hi rend="drop-capital"), MarginTextZone-ManuscriptAddendum (note type="handwritten").
+# La page de titre (div type="titlePage") est normalisée depuis le 2026-12-10, une ligne par segment.
 EXCLUDED_TAGS = {"notatedMusic", "fw", "milestone", "stamp", "figure", "damage"}
-EXCLUDED_TYPED = {("div", "titlePage"), ("note", "handwritten"), ("hi", "drop-capital")}
+EXCLUDED_TYPED = {("note", "handwritten"), ("hi", "drop-capital")}
 
 
 def T(tag):
@@ -78,6 +78,25 @@ def split_stream(stream: str) -> list[str]:
     return out
 
 
+def title_page(el) -> bool:
+    return any(_local(n) == "div" and n.get("type") == "titlePage" for n in el.iterancestors())
+
+
+def split_lines(stream: str, marks) -> list[str]:
+    """Page de titre : un segment par ligne imprimée (titre, lieu, imprimeur, date…). Un mot coupé en fin de
+    ligne (¬ ou -) garde ses deux lignes ensemble."""
+    pos, k = [], 0
+    for i, ch in enumerate(stream):
+        if ch != MARK:
+            continue
+        m = marks[k] if k < len(marks) else None
+        k += 1
+        avant = stream[:i].rstrip(" ")
+        if m is not None and _local(m) == "lb" and avant.strip(" " + MARK) and not avant.endswith(("¬", "-")):
+            pos.append(i)
+    return _cut(stream, pos)
+
+
 def plain(orig_stream: str, marks=()) -> str:
     """Texte recollé pour la normalisation : césure (¬ ou -) + saut de ligne -> rien, saut -> espace.
     Une lettrine (<hi>) est remplacée par sa lettre, collée au mot qui suit."""
@@ -127,7 +146,8 @@ def segment_tree(root, doc_id: str, normalize=None) -> int:
     pieces = []  # (élément, [(orig_stream, marks), ...])
     for el, stream, marks in blocks:
         segs, i = [], 0
-        for part in ([stream] if _local(el) == "l" else split_stream(stream)):
+        parts = [stream] if _local(el) == "l" else split_lines(stream, marks) if title_page(el) else split_stream(stream)
+        for part in parts:
             n = part.count(MARK)
             segs.append((part, marks[i:i + n]))
             i += n

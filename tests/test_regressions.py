@@ -278,3 +278,18 @@ def test_envoi_du_corpus(tmp_path):
     (c / "notices_choisies.tsv").write_text("x", encoding="utf-8")  # fichier interne : jamais envoyé
     with pytest.raises(publier.Refus):
         publier.envoyer(c)
+
+
+def test_page_de_titre_normalisee_ligne_par_ligne():
+    # 2026-12-10 (décision S. Gabay) : la page de titre est normalisée, un segment par ligne imprimée ;
+    # un mot coupé en fin de ligne reste en un segment
+    from lxml import etree
+    from tei_segments import segment_tree, T
+    from qwen_norm import orig_text
+    tei = "http://www.tei-c.org/ns/1.0"
+    root = etree.fromstring(f'''<TEI xmlns="{tei}"><text><body><div type="titlePage"><ab><lb/>DECLARA-<lb/>TION DV ROY<lb/>A PARIS,<lb/>M. D. LXIIII.</ab></div>
+<div><p><lb/>Le Roy veut. Et ordonne.</p></div></body></text></TEI>''')
+    segment_tree(root, "x", None)
+    titre = [orig_text(s) for s in root.find(f".//{{{tei}}}ab").iter(T("seg"))]
+    assert titre == ["DECLARATION DV ROY", "A PARIS,", "M. D. LXIIII."]
+    assert [orig_text(s) for s in root.find(f".//{{{tei}}}p").iter(T("seg"))] == ["Le Roy veut.", "Et ordonne."]
