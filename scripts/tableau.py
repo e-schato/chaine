@@ -584,8 +584,11 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
         elif not reason:
             return {"erreur": "Pas encore de normalisation pour ce livre : précisez ce que Claude doit regarder."}
         claude_norm.set_request(doc_id, True, reason)
-        return {"message": f"{doc_id} : demande à Claude notée{' (' + reason + ')' if reason else ' (passe complète)'}. "
-                           "Dites à Claude « fais les demandes Claude » ; ses propositions apparaîtront ici à trancher."}
+        suite = ("Claude corrigera la page quand vous lui direz « fais les demandes Claude » (rien ne se fait avant)."
+                 if (reason or "").startswith("mise en page") else
+                 "Rien ne se fait avant que vous disiez à Claude « fais les demandes Claude » ; ses propositions "
+                 "apparaîtront alors dans le tableau de bord, à trancher.")
+        return {"message": f"{doc_id} : demande à Claude notée{' (' + reason + ')' if reason else ' (passe complète)'}. {suite}"}
     if action in ("ecarter", "reintegrer"):
         cur = batch.ecartes()
         if action == "ecarter":
