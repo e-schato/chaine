@@ -85,7 +85,8 @@ def plain(orig_stream: str, marks=()) -> str:
     s = chunks[0]
     for m, tail in zip(marks, chunks[1:]):
         s += ((m.text or "") if _local(m) == "hi" else MARK) + tail
-    s = re.sub(rf"[¬\-]\s*{MARK}\s*", "", s)
+    # césure suivie de plusieurs repères (<pb/>, <fw/>, <lb/> au saut de page) : le mot est recollé
+    s = re.sub(rf"[¬\-][\s{MARK}]*{MARK}[\s{MARK}]*", "", s)
     s = s.replace(MARK, " ")
     return re.sub(r"\s+", " ", s).strip()
 

@@ -1,0 +1,136 @@
+"""Un test par problème rencontré (date et livre en commentaire), pour ne pas le réintroduire."""
+import json
+
+from lxml import etree as ET
+
+from chemins import OUTPUT
+from tei_segments import segment_tree, T, plain, MARK
+from qwen_norm import orig_text
+
+TEI_NS = "http://www.tei-c.org/ns/1.0"
+XID = "{http://www.w3.org/XML/1998/namespace}id"
+
+
+def tei(body: str):
+    return ET.fromstring(f'<TEI xmlns="{TEI_NS}"><text><body><div>{body}</div></body></text></TEI>')
+
+
+def segs(body: str, doc="d"):
+    root = tei(body)
+    segment_tree(root, doc, None)
+    return root, [orig_text(s) for s in root.iter(T("seg"))]
+
+
+# ---------------------------------------------------------------- découpage en segments
+
+def test_saut_de_page_ne_coupe_pas_la_phrase():
+    # 2026-12-10, Brief discours (ustc-4022) : « …pour autre <pb/> païs que pour Irlande. » coupé en deux,
+    # décision perdue et « Irlandais » faux
+    _, s = segs('<p><lb/>ce fuſt pour autre<pb n="3"/><lb/>païs que pour Irlande. Or ledit Capitaine</p>')
+    assert s[0] == "ce fuſt pour autre païs que pour Irlande."
+
+
+def test_titre_courant_et_reclame_dans_le_paragraphe():
+    # 2026-12-10 : LADAS2TEI pose fw et pb dans le paragraphe qui continue ; il doit rester segmenté,
+    # et le texte du fw rester hors de la phrase
+    root, s = segs('<p><lb/>il ſe fortifie¬<fw type="quiremarks"><lb/>A ij</fw><pb n="4"/>'
+                   '<fw type="runningTitle"><lb/>DE L’AN LXXXVII.</fw><lb/>roit en la ville.</p>')
+    assert s == ["il ſe fortifieroit en la ville."]
+    assert root.find(f".//{{{TEI_NS}}}fw").getparent().tag == T("orig")  # gardé, pas jeté
+
+
+def test_tampon_dans_le_paragraphe():
+    # 2026-12-10, Brief discours : tampon « 6 » au bas de la page 2, au milieu du paragraphe
+    _, s = segs('<p><lb/>pour autre<stamp><lb/>6</stamp><pb n="3"/><lb/>païs.</p>')
+    assert s == ["pour autre païs."]
+
+
+def test_pb_en_fin_de_paragraphe_conserve():
+    root, _ = segs('<p><lb/>Fin du texte.<pb n="2"/></p>')
+    assert root.find(f".//{{{TEI_NS}}}pb") is not None
+
+
+def test_point_suivi_de_minuscule_ou_initiale_ne_coupe_pas():
+    _, s = segs('<p><lb/>Par M. de Guise, il dit. et puis. Ensuite vint S. Denis. Fin.</p>')
+    assert s == ["Par M. de Guise, il dit. et puis.", "Ensuite vint S. Denis.", "Fin."]
+
+
+def test_cesure_recollee():
+    m = ET.Element("lb")
+    assert plain(f"fortifie¬{MARK}roit", [m]) == "fortifieroit"
+    assert plain(f"ville{MARK}de Rome", [m]) == "ville de Rome"
+    # 2026-12-10 : césure au saut de page (¬ <pb/> <lb/>) : « pau ure », « Re ligion » envoyés à Qwen
+    assert plain(f"pau¬{MARK}{MARK} {MARK}ure", [m, m, m]) == "pauure"
+
+
+# ---------------------------------------------------------------- rattachement des décisions
+
+def _ecrire(doc, name, rows):
+    p = OUTPUT / doc / "norm" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    return p
+
+
+def test_rattacher_apres_correction_ocr():
+    # 2026-12-09 : une correction de transcription (« ayat » → « ayãt ») ne doit pas perdre la décision ;
+    # phrase longue : difflib sans autojunk
+    from apply_norm import rattacher
+    doc = "ratt"
+    long = "Et ledit ſieur " + "a dit qu'il " * 30
+    old = tei(f'<p><seg xml:id="{doc}_s1"><orig>{long}ayat fait.</orig></seg></p>')
+    new = tei(f'<p><seg xml:id="{doc}_s1"><orig>{long}ayãt fait.</orig></seg></p>')
+    p = _ecrire(doc, "decisions.jsonl", [{"key": f"{long}ayat fait.", "decision": "accept", "text": "x"}])
+    assert rattacher(old, new, doc) == 1
+    assert json.loads(p.read_text())["key"] == f"{long}ayãt fait."
+
+
+def test_rattacher_ne_touche_pas_un_texte_tres_different():
+    from apply_norm import rattacher
+    doc = "ratt2"
+    old = tei(f'<p><seg xml:id="{doc}_s1"><orig>Le Roy eſt mort.</orig></seg></p>')
+    new = tei(f'<p><seg xml:id="{doc}_s1"><orig>Vne autre phraſe.</orig></seg></p>')
+    _ecrire(doc, "decisions.jsonl", [{"key": "Le Roy eſt mort.", "decision": "accept", "text": "x"}])
+    assert rattacher(old, new, doc) == 0
+
+
+# ---------------------------------------------------------------- lignes d'une phrase (images)
+
+ALTO = "http://www.loc.gov/standards/alto/ns-v4#"
+
+
+def _livre(doc, lignes, tei_body):
+    d = OUTPUT / doc
+    (d / "escriptorium").mkdir(parents=True, exist_ok=True)
+    tl = "".join(f'<TextLine ID="l{i}" HPOS="0" VPOS="{i*40}" WIDTH="500" HEIGHT="30">'
+                 f'<String CONTENT="{t}"/></TextLine>' for i, t in enumerate(lignes))
+    (d / "escriptorium" / f"{doc}_page_001.xml").write_text(
+        f'<alto xmlns="{ALTO}"><Layout><Page><PrintSpace><TextBlock>{tl}</TextBlock>'
+        f'</PrintSpace></Page></Layout></alto>', encoding="utf-8")
+    root = tei(tei_body)
+    segment_tree(root, doc, None)
+    ET.ElementTree(root).write(str(d / f"{doc}.tei.xml"), encoding="utf-8")
+
+
+def test_mot_rejete_seul_a_la_ligne():
+    # 2026-12-09, Mélusine : « membre » seul à la ligne était retrouvé dans la ligne du dessus
+    from transcription import segment_lines
+    doc = "membre"
+    _livre(doc, ["N'eſt ce pas grand fureur quand membre contre", "membre"],
+           "<p><lb/>N'eſt ce pas grand fureur quand membre contre<lb/>membre</p>")
+    (lignes,) = segment_lines(doc).values()
+    assert [l["id"] for l in lignes] == ["l0", "l1"]
+
+
+def test_lignes_retrouvees_avec_accents_decomposes():
+    # 2026-12-09 : « é » décomposé dans l'OCR, précomposé ailleurs
+    from transcription import _n
+    assert _n("été") == _n("été")
+
+
+def test_fragments_sans_titre_courant():
+    from transcription import _fragments
+    root, _ = segs('<p><lb/>il ſe fortifieroit et<fw type="runningTitle"><lb/>DE L’AN LXXXVII.</fw>'
+                   '<lb/>auſſi en la ville.</p>')
+    frs = _fragments(next(root.iter(T("seg"))))
+    assert not any("LXXXVII" in f for f in frs)
