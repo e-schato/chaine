@@ -317,7 +317,7 @@ __NAV__
 <div class="bar" id="mem" style="color:#7a5a00"></div>
 <details class="repli" id="rem" hidden><summary id="remS"></summary><div id="remL"></div></details>
 <div>Texte d'origine</div><div id="orig" class="t orig"></div>
-<details class="repli" id="trd"><summary id="trS">Lignes sur l'image · corriger la transcription</summary><div id="tr"></div></details>
+<details class="repli" id="trd" open><summary id="trS">Lignes sur l'image · corriger la transcription</summary><div id="tr"></div></details>
 <div><span id="blab">Normalisation (M2M100)</span> <small style="color:#888">— cliquer pour la garder</small></div><div id="base" class="t base pick" title="Garder ce texte (O)"></div>
 <div><span id="plab">Proposition (Qwen3.5)</span> <small style="color:#888">— cliquer pour l'accepter</small></div><div id="prop" class="t prop pick" title="Accepter la proposition (A)"></div>
 <div>Verdict</div><div id="verdict" class="t verdict"></div>
