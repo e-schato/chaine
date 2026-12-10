@@ -387,7 +387,11 @@ def page_json(doc_id: str, n: int) -> dict:
         b["ignoree"] = b["id"] not in rang
     blocs.sort(key=lambda b: rang.get(b["id"], len(rang)))
     ops = journal(doc_id)
-    return {"page": n, "pages": ps, "w": W, "h": H, "blocs": blocs, "labels": LABELS,
+    import transcription
+    st = batch.load_state(doc_id)
+    livre = {"terminee": st.get("fait", {}).get(batch.PAGE_HUMAN), "tei": "tei" in st.get("fait", {}),
+             "a_refaire": transcription.FLAG in st}
+    return {"page": n, "pages": ps, "livre": livre, "w": W, "h": H, "blocs": blocs, "labels": LABELS,
             "ops_page": sum(1 for o in ops if o["page"] == n), "derniere": ops[-1] if ops else None}
 
 
