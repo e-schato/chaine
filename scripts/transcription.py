@@ -64,7 +64,10 @@ def _fragments(seg) -> list[str]:
         return []
     parts = [orig.text or ""]
     for el in orig.iterdescendants():
-        parts.append("\n" if el.tag in (T("lb"), T("pb")) else (el.text or ""))
+        if el.getparent() is not orig and el.getparent().tag in (T("fw"), T("stamp")):
+            continue
+        # titre courant, signature, tampon : hors du texte de la phrase
+        parts.append("\n" if el.tag in (T("lb"), T("pb"), T("fw"), T("stamp")) else (el.text or ""))
         parts.append(el.tail or "")
     return [f for f in (p.strip() for p in "".join(parts).split("\n")) if len(_n(f)) > 3]
 

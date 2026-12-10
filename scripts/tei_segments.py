@@ -106,7 +106,9 @@ def collect_blocks(root) -> list[tuple]:
         if excluded(el):
             continue
         kids = list(el)
-        allowed = ("lb", "pb", "milestone")  # milestone : numéro de page ajouté par LADAS2TEI
+        # milestone : numéro de page ajouté par LADAS2TEI ; fw, stamp : titre courant, signature, tampon posés
+        # au saut de page quand le paragraphe continue sur la page suivante (leur texte n'est pas normalisé)
+        allowed = ("lb", "pb", "milestone", "fw", "stamp")
         if not kids or any(_local(k) not in allowed and (_local(k), k.get("rend")) != ("hi", "drop-capital")
                            for k in kids):
             continue
