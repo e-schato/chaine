@@ -240,3 +240,16 @@ def test_demandes_claude_avec_precisions(tmp_path, monkeypatch):
     assert claude_norm.precisions() == {"x": ["mise en page p. 3 : lettrine / ordre ?"], "y": ["normalisation s21 : Roi ou Reine ?"]}
     claude_norm.set_request("x", False)
     assert list(claude_norm.requests()) == ["y"]
+
+
+def test_script_des_pages_sans_chaine_coupee():
+    # 2026-12-10 : un « \n » mal échappé dans PAGE (chaîne Python non brute) coupait une chaîne JS en deux
+    # lignes : SyntaxError, relecture de la normalisation et propositions de Claude affichées vides
+    import re
+    import decide_norm
+    js = re.search(r"<script>(.*)</script>", decide_norm.PAGE, re.S).group(1)
+    for n, ligne in enumerate(js.splitlines(), 1):
+        sans = re.sub(r"\\.", "", ligne)  # caractères échappés
+        sans = re.sub(r"`[^`]*`", "", sans)  # gabarits sur une ligne
+        sans = re.sub(r'"[^"]*"', "", sans)
+        assert sans.count("'") % 2 == 0, f"ligne {n} du script : apostrophe non refermée : {ligne[:80]}"
