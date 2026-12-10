@@ -14,7 +14,7 @@ rect.l{fill:none;stroke:#000;stroke-opacity:.2;stroke-width:1;pointer-events:non
 #zones{flex:1;min-width:0}
 .alerte{background:#fff4d6;border:1px solid #e8c66a;padding:.4em .7em;margin-bottom:.6em;font-size:.92em}
 .zone{border:1px solid #ccc;border-left:8px solid #999;border-radius:4px;margin:0 0 .6em;padding:.35em .6em}
-.zone.on{box-shadow:0 0 0 3px #e9b}.zone.sans{border-style:dashed;border-left-color:#e00}
+.zone.on{box-shadow:0 0 0 3px #e9b}.zone.sans{border-style:dashed;border-left-color:#e00}.ign{font-size:.8em;color:#888;font-style:italic}
 .zone header{display:flex;gap:.4em;align-items:center;flex-wrap:wrap}
 .zone header select{font:inherit;font-weight:600}
 .zone header .n{color:#888;font-size:.85em}
@@ -39,7 +39,7 @@ __NAV__
  <button id="tei" title="Reporter les corrections dans la TEI (file d'attente du tableau)">Refaire la TEI</button>
  <span id="msg"></span>
 </div>
-<p class="aide">Cliquez une zone sur l'image pour la retrouver dans la liste. Les zones sont dans l'ordre de lecture.
+<p class="aide">Cliquez une zone sur l'image pour la retrouver dans la liste. Les zones sont dans l'ordre où la TEI les lira : il suit leur position sur la page (titre courant, puis de haut en bas, lettrine avant son paragraphe) ; pour changer l'ordre, fusionnez ou isolez des lignes.
 Une correction s'applique tout de suite et reste enregistrée (elle survit à une reprise de l'OCR). Quand la page
 est juste, passez à la suivante ; à la fin, « Mise en page terminée » (la TEI et la normalisation partent alors dans
 la file). Sur un livre déjà normalisé : « Refaire la TEI ». Repères : <code>travail/biblio/fiche_zones.md</code>.</p>
@@ -77,8 +77,9 @@ function dessiner(){
     z+=`<section class="zone${b.label?"":" sans"}${SEL==b.id?" on":""}" id="z_${b.id}" data-b="${b.id}" style="border-left-color:${COUL(b.label)}">
      <header><span class="n">${i+1}.</span>
       <select data-act="etiquette" title="Étiquette de la zone">${b.label?"":`<option selected disabled>— hors zone —</option>`}${opts(b.label)}</select>
-      ${prev?`<button data-act="ordre" title="Lire cette zone avant la précédente (lettrine, signature mal placée…)">↑ avant la précédente</button>
-      <button data-act="fusionner" title="Mettre toutes ses lignes dans la zone précédente (${esc(court(prev.label))})">Fusionner avec la précédente</button>`:""}
+      ${P.blocs.length>1?`<select data-act="fusionner" title="Mettre toutes les lignes de cette zone dans une autre zone"><option value="">Fusionner dans…</option>${P.blocs.map((x,k)=>x.id==b.id?"":`<option value="${x.id}"${prev&&x.id==prev.id?" selected":""}>${k+1}. ${esc(court(x.label))} — ${esc((x.lignes[0]||{}).texte||"").slice(0,25)}</option>`).join("")}</select>
+      <button data-act="fusionner-ok" title="Fusionner avec la zone choisie">Fusionner</button>`:""}
+      ${b.ignoree?`<span class="ign" title="Zone sans texte : la TEI ne la lit pas">zone vide, ignorée</span>`:""}
      </header>`;
     b.lignes.forEach((l,j)=>{
       z+=`<div class="ligne" data-l="${l.id}"><span class="t${l.texte?"":" vide"}">${esc(l.texte)||"(ligne vide)"}</span><span class="act">
@@ -91,8 +92,8 @@ function dessiner(){
   $("zones").querySelectorAll(".zone").forEach(sec=>{const b=sec.dataset.b,i=P.blocs.findIndex(x=>x.id==b);
     sec.onmouseenter=()=>marquer(b);sec.onmouseleave=()=>marquer(SEL);
     sec.querySelector("[data-act=etiquette]").onchange=e=>op({op:"etiquette",bloc:b,label:e.target.value});
-    const o=sec.querySelector("[data-act=ordre]");if(o)o.onclick=()=>op({op:"ordre",bloc:b,avant:P.blocs[i-1].id});
-    const f=sec.querySelector("[data-act=fusionner]");if(f)f.onclick=()=>op({op:"fusionner",bloc:b,dans:P.blocs[i-1].id});
+    const f=sec.querySelector("[data-act=fusionner-ok]");if(f)f.onclick=()=>{const d=sec.querySelector("[data-act=fusionner]").value;
+     if(d)op({op:"fusionner",bloc:b,dans:d})};
     sec.querySelectorAll(".ligne").forEach(d=>{const l=d.dataset.l;
       d.onmouseenter=()=>ligne(l,1);d.onmouseleave=()=>ligne(l,0);
       const c=d.querySelector("[data-act=couper]");if(c)c.onclick=()=>op({op:"couper",bloc:b,ligne:l});

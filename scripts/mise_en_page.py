@@ -330,6 +330,22 @@ def alertes(doc_id: str) -> dict[int, list[str]]:
     return out
 
 
+def ordre_lecture(tree) -> list[str]:
+    """Identifiants des zones dans l'ordre où LADAS2TEI les lira : il range les zones d'après leur position
+    sur la page (titres courants d'abord, colonnes, lettrine avant son paragraphe), pas d'après l'ordre du
+    fichier. Les zones vides qu'il ignore n'y sont pas."""
+    import sys
+    import tempfile
+    vendor = str(Path(__file__).resolve().parent.parent / "vendor" / "LADAS2TEI")
+    if vendor not in sys.path:
+        sys.path.insert(0, vendor)
+    from ladas2tei.alto import parse_alto
+    from ladas2tei.ordering import order_page
+    with tempfile.NamedTemporaryFile(suffix=".xml") as tmp:
+        tree.write(tmp.name, encoding="UTF-8", xml_declaration=True)
+        return [b.block_id for b in order_page(parse_alto(tmp.name)).blocks]
+
+
 def page_json(doc_id: str, n: int) -> dict:
     ps = pages(doc_id)
     if n not in ps:  # page demandée absente (lien ancien, livre sans page 1) : la plus proche
@@ -355,6 +371,15 @@ def page_json(doc_id: str, n: int) -> dict:
         blocs.append({"id": b.get("ID"), "label": lab if lab and lab != "default" else None, "box": bx,
                       "lignes": [{"id": l.get("ID"), "texte": texte(l), "box": box(l)}
                                  for l in b.iter(f"{ALTO}TextLine")]})
+    try:
+        lu = ordre_lecture(tree)
+    except Exception as e:  # page illisible : ordre du fichier (signalé dans le journal du serveur)
+        print(f"mise_en_page : ordre de lecture indisponible, p. {n} de {doc_id} : {e!r}", flush=True)
+        lu = [b["id"] for b in blocs]
+    rang = {i: k for k, i in enumerate(lu)}
+    for b in blocs:
+        b["ignoree"] = b["id"] not in rang
+    blocs.sort(key=lambda b: rang.get(b["id"], len(rang)))
     ops = journal(doc_id)
     return {"page": n, "pages": ps, "w": W, "h": H, "blocs": blocs, "labels": LABELS,
             "ops_page": sum(1 for o in ops if o["page"] == n), "derniere": ops[-1] if ops else None}

@@ -119,7 +119,7 @@ def test_zones_hors_zone_au_meme_identifiant():
             ("p", "MainZone-P", [("l2", 100, 300, "Texte")]),
             ("eSc_dummyblock_", None, [("l3", 100, 900, "Ma perche")])])
     ids = [b["id"] for b in M.page_json(DOC, 1)["blocs"]]
-    assert ids == ["eSc_dummyblock_", "p", "eSc_dummyblock_1"]
+    assert sorted(ids) == ["eSc_dummyblock_", "eSc_dummyblock_1", "p"]  # ordre : celui de la TEI
     assert M.faire(DOC, {"op": "etiquette", "page": 1, "bloc": "eSc_dummyblock_1", "label": "MainZone-P"})
     assert lire()[2] == ("eSc_dummyblock_1", "MainZone-P", ["Ma perche"])
 
@@ -143,3 +143,17 @@ def test_tei_attend_la_mise_en_page():
     # 2026-12-10 : la mise en page est une étape « à vous » entre la relecture de l'OCR et la TEI
     import batch
     assert batch.PAGE_HUMAN in batch.NEEDS["tei"] and batch.HUMAN in batch.NEEDS["tei"]
+
+
+def test_liste_dans_l_ordre_de_la_tei(tmp_path):
+    # 2026-12-10, ordonnanceduroyp00fran_0 p. 2 : la liste suivait l'ordre du fichier, LADAS2TEI lit d'après
+    # la position ; « fusionner avec la précédente » ne visait pas la zone voisine
+    from lxml import etree
+    import mise_en_page
+    A = "http://www.loc.gov/standards/alto/ns-v4#"
+    xml = f"""<alto xmlns="{A}"><Tags><OtherTag ID="BT1" LABEL="MainZone-P"/><OtherTag ID="BT2" LABEL="MainZone-Head"/></Tags>
+<Layout><Page WIDTH="2000" HEIGHT="3000"><PrintSpace>
+<TextBlock ID="bas" TAGREFS="BT1" HPOS="400" VPOS="1500" WIDTH="1200" HEIGHT="300"><TextLine ID="l1" HPOS="400" VPOS="1500" WIDTH="1200" HEIGHT="60"><String CONTENT="fin"/></TextLine></TextBlock>
+<TextBlock ID="haut" TAGREFS="BT2" HPOS="400" VPOS="500" WIDTH="1200" HEIGHT="300"><TextLine ID="l2" HPOS="400" VPOS="500" WIDTH="1200" HEIGHT="60"><String CONTENT="TITRE"/></TextLine></TextBlock>
+</PrintSpace></Page></Layout></alto>"""
+    assert mise_en_page.ordre_lecture(etree.ElementTree(etree.fromstring(xml))) == ["haut", "bas"]
