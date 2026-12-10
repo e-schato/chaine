@@ -722,6 +722,7 @@ td.t a{color:inherit;text-decoration:none}td.t a:hover{text-decoration:underline
 .facts{display:flex;flex-wrap:wrap;gap:.4em;margin:.5em 0}.facts button{padding:.3em .7em}
 .ft td{padding:.15em .6em .15em 0;border:none}.err{color:#a11}
 button.main:disabled{background:#ccc;border-color:#ccc;color:#fff;cursor:not-allowed}
+tr.fini td{color:#999;background:#f4f4f4}tr.fini .sg{opacity:.45}tr.fini button{opacity:.6}tr.fini:hover td{color:inherit}
 </style>
 <header id="hd">
  <div class="row"><h1>e-schato — tableau de bord</h1>
@@ -830,6 +831,8 @@ function nextAct(id,b){const f=b.fait,e=b.norm_etat||{};const qpos=S.file.attent
  if(!f.qwen||(f.tranche&&!f.qwen_norm))return["traiter","Traiter",f.images?"Faire maintenant tout ce qui reste pour ce livre":"Télécharger les images puis faire tout ce qui reste pour ce livre",1];
  if(b.tei&&f.tranche_norm&&!b.publie&&!npend(b)&&!(e.claude>0))return["publier","Publier","Livre terminé : copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)",1];
  return null}
+// livre publié sans rien en attente (relecture, propositions de Claude, demande, TEI à refaire, calcul) : ligne grisée
+function fini(id,b){return !!(b&&b.publie&&!nextAct(id,b)&&!b.transcription&&!npend(b)&&!((b.norm_etat||{}).claude>0)&&S.claude_demandes[id]===undefined&&!b.en_cours.length)}
 function actBtn(id,n,cls){if(!n)return"";const[a,l,t,m]=n;const go=a==="publier"?`publier('${esc(id)}')`:`act('${a}','${esc(id)}')`;
  return m<0?`<button class="main" disabled title="${esc(t)}">${l}</button>`:`<button class="${m?"main":cls||"sec"}" title="${esc(t)}" onclick="${go}">${l}</button>`}
 function acts(r,b){if(!b)return"";const id=r.doc_id;
@@ -848,7 +851,7 @@ function render(){if(!S)return;const q=$("q").value.trim().toLowerCase(),f=$("f"
  const rows=R.filter(r=>keep(r,S.livres[r.doc_id],q,f)).sort((a,b)=>{if(key==="avance"){const x=rank(a),y=rank(b);return (x[0]-y[0]||x[1]-y[1]||x[2]-y[2])*(asc?1:-1)}
   const x=a[key]??"",y=b[key]??"";return (x>y?1:x<y?-1:0)*(asc?1:-1)});
  $("n").textContent=rows.length+" notices";
- $("tb").innerHTML=rows.map(r=>{const b=S.livres[r.doc_id];return `<tr><td>${r.ligne}</td>
+ $("tb").innerHTML=rows.map(r=>{const b=S.livres[r.doc_id];return `<tr${fini(r.doc_id,b)?' class="fini" title="Publié, rien à faire"':''}><td>${r.ligne}</td>
   <td class="t"><div title="${esc(r.titre)}">${r.doc_id?`<a href="#livre=${encodeURIComponent(r.doc_id)}" onclick="fiche('${esc(r.doc_id)}');return false">${esc(r.titre)}</a>`:esc(r.titre)}</div><span class="id">${esc(r.doc_id??"")}${r.ustc?" · USTC "+r.ustc:""}</span></td>
   <td>${r.annee??""}</td><td>${esc(r.source)}</td><td>${r.pages??""}</td><td>${etapes(r,b)}</td><td class="acts">${acts(r,b)}</td></tr>`}).join("")}
 const T={};  // doc_id -> notice du tableur (titre, pages)
