@@ -67,6 +67,8 @@ def apply(doc_id: str) -> tuple[Counter, int]:
             if not (raw / xml.name).exists():
                 shutil.copy2(xml, raw / xml.name)
             write_xml(tree, xml)
+    import mise_en_page  # corrections de zones faites dans le tableau : rejouées si une page a été reprise
+    mise_en_page.rejouer(doc_id)
     return stats, changed
 
 

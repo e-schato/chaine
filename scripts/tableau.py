@@ -29,6 +29,7 @@ import claude_norm
 import decide
 import decide_norm
 import essai_exemples_norm
+import mise_en_page
 import publier
 import transcription
 import sauvegarder
@@ -37,7 +38,8 @@ from fetch_manifests import target
 from chemins import ROOT, BASE, OUTPUT, LOGS, DATA, EXCEL, PY
 PORT = 8760
 # interfaces de relecture, servies par le tableau sous /livre/<id>/<type>/ (plus de serveur à part)
-REVIEWS = {"ocr": "Relecture de l'OCR", "norm": "Relecture de la normalisation", "claude": "Propositions de Claude"}
+REVIEWS = {"ocr": "Relecture de l'OCR", "norm": "Relecture de la normalisation", "claude": "Propositions de Claude",
+           "page": "Mise en page (zones)"}
 # étapes affichées, dans l'ordre de la chaîne (« tranche » : bouton « Livre terminé » de decide.py)
 COLUMNS = ["images", "ocr", "lettrines", "qwen", batch.HUMAN, "tei", "qwen_norm", "archive"]
 SCRIPT_STEP = {"ocr_pipeline.py": "ocr", "fix_dropcaps.py": "lettrines", "qwen_check.py": "qwen",
@@ -932,13 +934,14 @@ function drawFiche(){const id=FID;if(!id||!S)return;const r=T[id]||{doc_id:id,ti
   +`<tr><td>Normalisation tranchée par vous</td><td>${f.tranche_norm?"fait le "+esc(f.tranche_norm):'<span class="id">à faire</span>'}</td></tr>`;
  const rel=[eo?`OCR : ${eo.par_vous} / ${eo.a_vous} cas tranchés par vous (${eo.cas} propositions de Qwen)`:f.tranche?`OCR : terminé (${b.dec_ocr} décisions)`:"",
   en.a_vous!==undefined?`Normalisation : ${en.par_vous} / ${en.a_vous} cas tranchés par vous (${en.cas} propositions)${en.propagation?`, dont ${en.propagation} issues de vos corrections`:""}`:"",
-  b.transcription?`<b>Transcription corrigée le ${esc(b.transcription)} : TEI à refaire</b>`:"",
+  b.transcription?`<b>Transcription ou mise en page corrigée le ${esc(b.transcription)} : TEI à refaire</b>`:"",
   en.claude_total?`Passe Claude : ${en.claude_total-en.claude} / ${en.claude_total} propositions tranchées`:S.claude_demandes[id]!==undefined?`Passe Claude demandée le ${esc(S.claude_demandes[id])}`:""].filter(Boolean);
  const acts=[actBtn(id,nextAct(id,b),""),
   f.qwen?A("decide_ocr","Relecture OCR","Ouvrir l'interface de décision OCR"):"",
+  f.ocr?A("decide_page","Mise en page","Corriger les zones (étiquettes, strophes, lignes hors zone, ordre de lecture) page par page"):"",
   f.qwen_norm?A("decide_norm","Relecture norm.","Ouvrir l'interface de décision de la normalisation"):"",
   en.claude_total?A("decide_claude","Propositions Claude","Ouvrir les propositions de Claude"):"",
-  b.transcription?A("tei_transcription","Refaire la TEI (transcription)","Reporter dans la TEI la transcription corrigée pendant la normalisation, sans relancer Qwen ni rouvrir vos relectures"):"",
+  b.transcription?A("tei_transcription","Refaire la TEI (corrections)","Reporter dans la TEI la transcription ou la mise en page corrigées, sans relancer Qwen ni rouvrir vos relectures"):"",
   f.qwen_norm&&!en.claude_total?(S.claude_demandes[id]!==undefined?A("annuler_claude","Annuler la passe Claude"):A("demander_claude","Demander une passe Claude","Claude relira la normalisation quand vous le lui direz ; vous trancherez ses propositions")):"",
   f.tranche&&!b.en_cours.length?A("tei","Refaire la TEI","Régénérer la TEI et relire les segments changés"):"",
   b.tei&&f.tranche&&!b.en_cours.length?`<button title="Copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)" onclick="publier('${esc(id)}')">${b.publie?"Republier ("+esc(b.publie)+")":"Publier"}</button>`:"",
@@ -1028,7 +1031,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else b""
         nav = nav_bar(kind, doc_id) if sub == "/" else ""
         try:
-            if kind == "ocr":
+            if kind == "page":
+                code, ctype, out = mise_en_page.serve(doc_id, method, sub, self.headers, body, nav=nav)
+            elif kind == "ocr":
                 code, ctype, out = decide.serve(doc_id, method, sub, self.headers, body, nav=nav,
                                                 suite=lambda d: "file : " + act("suite", d).get("message", ""))
             else:

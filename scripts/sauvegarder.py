@@ -37,6 +37,7 @@ RACINES = {"travail": TRAVAIL, "entrainement": ENTRAINEMENT, "chaine": ROOT, "si
 HUMAIN = [
     ("travail", "output/*/qwen/decisions.jsonl"),
     ("travail", "output/*/norm/decisions.jsonl"),
+    ("travail", "output/*/mise_en_page/decisions.jsonl"),  # corrections de zones faites dans le tableau
     ("travail", "output/*/norm/claude*"),
     ("travail", "output/*/norm/etat.json"),
     ("travail", "output/*/etapes.json"),
@@ -47,7 +48,7 @@ HUMAIN = [
     ("travail", "journal.md"),
     ("entrainement", "norm/**/*"),
     ("entrainement", "ocr/*.jsonl"),
-    ("chaine", "scripts/*.py"), ("chaine", "scripts/*.sh"), ("chaine", "scripts/*.swift"),
+    ("chaine", "scripts/*.py"), ("chaine", "scripts/*.html"), ("chaine", "scripts/*.sh"), ("chaine", "scripts/*.swift"),
     ("chaine", "README.md"), ("chaine", "requirements.txt"), ("chaine", "tests/*.py"),
     ("chaine", "vendor/LADAS2TEI/ladas2tei/*.py"), ("chaine", "vendor/LADAS2TEI/tests/*.py"),  # fork, si pas poussé
     ("site", "construire.py"), ("site", "static/*"), ("site", "README.md"), ("site", "requirements.txt"), ("site", "tests/*.py"),

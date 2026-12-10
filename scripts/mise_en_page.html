@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>Mise en page · __ID__</title>
+<style>
+body{font:15px system-ui,sans-serif;margin:1em 1.5em;color:#222}
+.barre{display:flex;gap:.6em;align-items:center;flex-wrap:wrap;margin-bottom:.8em}
+.barre button,.barre select{font:inherit;padding:.25em .6em}
+#msg{color:#2a6b2a;flex:1;min-width:10em}#msg.err{color:#b00}
+main{display:flex;gap:1.2em;align-items:flex-start}
+#vue{position:sticky;top:.5em;flex:0 0 46%;max-height:calc(100vh - 1em);overflow:auto;border:1px solid #ccc}
+#vue img{display:block;width:100%}#vue svg{position:absolute;left:0;top:0;width:100%;height:100%}
+#cadre{position:relative}
+rect{vector-effect:non-scaling-stroke}rect.z{fill-opacity:.08;stroke-width:2.5;cursor:pointer}rect.z.on{fill-opacity:.28;stroke-width:4}
+rect.l{fill:none;stroke:#000;stroke-opacity:.2;stroke-width:1;pointer-events:none}rect.l.on{stroke:#e00;stroke-opacity:1;stroke-width:2.5}
+#zones{flex:1;min-width:0}
+.alerte{background:#fff4d6;border:1px solid #e8c66a;padding:.4em .7em;margin-bottom:.6em;font-size:.92em}
+.zone{border:1px solid #ccc;border-left:8px solid #999;border-radius:4px;margin:0 0 .6em;padding:.35em .6em}
+.zone.on{box-shadow:0 0 0 3px #e9b}.zone.sans{border-style:dashed;border-left-color:#e00}
+.zone header{display:flex;gap:.4em;align-items:center;flex-wrap:wrap}
+.zone header select{font:inherit;font-weight:600}
+.zone header .n{color:#888;font-size:.85em}
+.zone button,.ligne button,.ligne select{font-size:.85em;padding:.1em .4em}
+.ligne{display:flex;gap:.4em;align-items:center;flex-wrap:wrap;padding:.12em 0;border-top:1px dotted #ddd}
+.ligne .act{display:flex;gap:.3em;flex-wrap:wrap}.ligne .act select{max-width:9.5em}
+.ligne:first-of-type{border-top:0}
+.ligne .t{flex:1 1 55%;font-family:Georgia,serif;min-width:12em}
+.ligne .t.vide{color:#aaa;font-style:italic}
+.ligne .act{visibility:hidden}.ligne:hover .act,.ligne:focus-within .act{visibility:visible}
+.ligne.on{background:#fde}
+.aide{color:#666;font-size:.88em;margin:.2em 0 .8em}
+</style></head><body>
+__NAV__
+<div class="barre">
+ <button id="prec" title="Page précédente (←)">←</button>
+ <select id="choix"></select>
+ <button id="suiv" title="Page suivante (→)">→</button>
+ <select id="averif"><option value="">Pages à vérifier…</option></select>
+ <button id="annuler" title="Défaire la dernière correction de mise en page de ce livre">Annuler la dernière correction</button>
+ <button id="tei" title="Reporter les corrections dans la TEI (file d'attente du tableau)">Refaire la TEI</button>
+ <span id="msg"></span>
+</div>
+<p class="aide">Cliquez une zone sur l'image pour la retrouver dans la liste. Les zones sont dans l'ordre de lecture.
+Une correction s'applique tout de suite et reste enregistrée (elle survit à une reprise de l'OCR). Quand la page
+est juste, passez à la suivante ; à la fin, « Refaire la TEI ». Repères : <code>travail/biblio/fiche_zones.md</code>.</p>
+<main><div id="vue"><div id="cadre"><img id="img" alt=""><svg id="svg"></svg></div></div><div id="zones"></div></main>
+<script>
+const ID="__ID__",$=i=>document.getElementById(i);
+let P=null,AL={},N=1,SEL=null;
+const COUL=l=>!l?"#e00":/Head/.test(l)?"#c0392b":/-Lg/.test(l)?"#1e8449":/PStyled/.test(l)?"#7d3c98":/Signed|Dateline/.test(l)?"#d35400":
+ /Continued/.test(l)?"#2874a6":/DropCapital/.test(l)?"#b7950b":/MarginText/.test(l)?"#e91e63":/TitlePage/.test(l)?"#795548":
+ /Numbering|QuireMarks|RunningTitle/.test(l)?"#888":/Stamp|Digitization/.test(l)?"#555":/Graphic/.test(l)?"#16a085":"#3c5a99";
+const court=l=>l?l.replace("MainZone-","").replace("Zone",""):"hors zone";
+function msg(t,err){$("msg").textContent=t||"";$("msg").className=err?"err":""}
+async function charger(n,garder){
+  const r=await fetch("page/"+n);if(!r.ok){msg("Page introuvable",1);return}
+  P=await r.json();N=P.page;if(!garder)SEL=null;dessiner();
+  history.replaceState(null,"","#p"+N)}
+async function op(o){
+  o.page=N;msg("…");
+  const r=await fetch("op",{method:"POST",headers:{"X-Livre":ID},body:JSON.stringify(o)});
+  if(!r.ok){msg(await r.text(),1);return}
+  P=await r.json();msg(P.fait?"Correction enregistrée. TEI à refaire.":"Rien à changer.");dessiner();alertes()}
+function dessiner(){
+  $("choix").innerHTML=P.pages.map(p=>`<option value="${p}" ${p==N?"selected":""}>page ${p} / ${P.pages.length}${AL[p]?" ⚠":""}</option>`).join("");
+  $("img").src="image/"+N;
+  const s=$("svg");s.setAttribute("viewBox",`0 0 ${P.w} ${P.h}`);s.setAttribute("preserveAspectRatio","none");
+  let h="";
+  P.blocs.forEach((b,i)=>{const c=COUL(b.label);
+    h+=`<rect class="z${SEL==b.id?" on":""}" data-b="${b.id}" x="${b.box[0]}" y="${b.box[1]}" width="${b.box[2]}" height="${b.box[3]}" style="fill:${c};stroke:${c}"><title>${i+1}. ${b.label||"hors zone"}</title></rect>`;
+    for(const l of b.lignes)h+=`<rect class="l" data-l="${l.id}" x="${l.box[0]}" y="${l.box[1]}" width="${l.box[2]}" height="${l.box[3]}"/>`});
+  s.innerHTML=h;
+  s.querySelectorAll("rect.z").forEach(r=>r.onclick=()=>choisir(r.dataset.b,1));
+  const opts=(cur)=>P.labels.map(l=>`<option ${l==cur?"selected":""}>${l}</option>`).join("");
+  let z=AL[N]?`<div class="alerte"><b>À vérifier sur cette page :</b><br>${AL[N].map(esc).join("<br>")}</div>`:"";
+  P.blocs.forEach((b,i)=>{const prev=P.blocs[i-1];
+    z+=`<section class="zone${b.label?"":" sans"}${SEL==b.id?" on":""}" id="z_${b.id}" data-b="${b.id}" style="border-left-color:${COUL(b.label)}">
+     <header><span class="n">${i+1}.</span>
+      <select data-act="etiquette" title="Étiquette de la zone">${b.label?"":`<option selected disabled>— hors zone —</option>`}${opts(b.label)}</select>
+      ${prev?`<button data-act="ordre" title="Lire cette zone avant la précédente (lettrine, signature mal placée…)">↑ avant la précédente</button>
+      <button data-act="fusionner" title="Mettre toutes ses lignes dans la zone précédente (${esc(court(prev.label))})">Fusionner avec la précédente</button>`:""}
+     </header>`;
+    b.lignes.forEach((l,j)=>{
+      z+=`<div class="ligne" data-l="${l.id}"><span class="t${l.texte?"":" vide"}">${esc(l.texte)||"(ligne vide)"}</span><span class="act">
+       ${j?`<button data-act="couper" title="Nouvelle zone (même étiquette) à partir de cette ligne : nouvelle strophe, nouveau paragraphe">✂ nouvelle zone ici</button>`:""}
+       <select data-act="isoler" title="Mettre cette ligne seule dans une nouvelle zone"><option value="">Isoler en…</option>${P.labels.map(x=>`<option>${x}</option>`).join("")}</select>
+       ${P.blocs.length>1?`<select data-act="deplacer" title="Mettre cette ligne dans une autre zone"><option value="">Déplacer vers…</option>${P.blocs.map((x,k)=>x.id==b.id?"":`<option value="${x.id}">${k+1}. ${esc(court(x.label))} — ${esc((x.lignes[0]||{}).texte||"").slice(0,25)}</option>`).join("")}</select>`:""}
+      </span></div>`});
+    z+=`</section>`});
+  $("zones").innerHTML=z;
+  $("zones").querySelectorAll(".zone").forEach(sec=>{const b=sec.dataset.b,i=P.blocs.findIndex(x=>x.id==b);
+    sec.onmouseenter=()=>marquer(b);sec.onmouseleave=()=>marquer(SEL);
+    sec.querySelector("[data-act=etiquette]").onchange=e=>op({op:"etiquette",bloc:b,label:e.target.value});
+    const o=sec.querySelector("[data-act=ordre]");if(o)o.onclick=()=>op({op:"ordre",bloc:b,avant:P.blocs[i-1].id});
+    const f=sec.querySelector("[data-act=fusionner]");if(f)f.onclick=()=>op({op:"fusionner",bloc:b,dans:P.blocs[i-1].id});
+    sec.querySelectorAll(".ligne").forEach(d=>{const l=d.dataset.l;
+      d.onmouseenter=()=>ligne(l,1);d.onmouseleave=()=>ligne(l,0);
+      const c=d.querySelector("[data-act=couper]");if(c)c.onclick=()=>op({op:"couper",bloc:b,ligne:l});
+      d.querySelector("[data-act=isoler]").onchange=e=>e.target.value&&op({op:"isoler",ligne:l,label:e.target.value});
+      const m=d.querySelector("[data-act=deplacer]");if(m)m.onchange=e=>e.target.value&&op({op:"deplacer",ligne:l,vers:e.target.value})})});
+  $("annuler").disabled=!P.derniere;
+  $("annuler").title=P.derniere?`Défaire : ${P.derniere.op} (page ${P.derniere.page})`:"Aucune correction à défaire"}
+function marquer(b){document.querySelectorAll("rect.z").forEach(r=>r.classList.toggle("on",r.dataset.b==b))}
+function ligne(l,on){const r=document.querySelector(`rect.l[data-l="${l}"]`);if(r)r.classList.toggle("on",!!on);
+  const d=document.querySelector(`.ligne[data-l="${l}"]`);if(d)d.classList.toggle("on",!!on)}
+function choisir(b,scroll){SEL=b;document.querySelectorAll(".zone").forEach(z=>z.classList.toggle("on",z.dataset.b==b));marquer(b);
+  if(scroll)$("z_"+b).scrollIntoView({block:"center",behavior:"smooth"})}
+function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c])}
+async function alertes(){AL=await (await fetch("alertes")).json();
+  const ps=Object.keys(AL).map(Number).sort((a,b)=>a-b);
+  $("averif").innerHTML=`<option value="">${ps.length?"Pages à vérifier ("+ps.length+")…":"Aucune page signalée"}</option>`+
+    ps.map(p=>`<option value="${p}">p. ${p} : ${esc(AL[p][0]).slice(0,50)}${AL[p].length>1?" (+"+(AL[p].length-1)+")":""}</option>`).join("");
+  if(P)dessiner()}
+function aller(d){const i=P.pages.indexOf(N)+d;if(i>=0&&i<P.pages.length)charger(P.pages[i])}
+$("prec").onclick=()=>aller(-1);$("suiv").onclick=()=>aller(1);
+$("choix").onchange=e=>charger(+e.target.value);
+$("averif").onchange=e=>{if(e.target.value)charger(+e.target.value);e.target.value=""};
+document.addEventListener("keydown",e=>{if(e.target.tagName=="SELECT"||e.target.tagName=="INPUT")return;
+  if(e.key=="ArrowLeft")aller(-1);if(e.key=="ArrowRight")aller(1)});
+$("annuler").onclick=async()=>{const r=await fetch("annuler",{method:"POST",headers:{"X-Livre":ID},body:JSON.stringify({page:N})});
+  if(!r.ok){msg(await r.text(),1);return}P=await r.json();N=P.page;
+  msg(P.annule?`Annulé : ${P.annule.op} (page ${P.annule.page}).`:"Rien à annuler.");dessiner();alertes()};
+$("tei").onclick=async()=>{const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"tei_transcription",id:ID})})).json();
+  msg(r.erreur||r.message,!!r.erreur)};
+const m=location.hash.match(/^#p(\d+)/);charger(m?+m[1]:1).then(alertes);
+</script></body></html>
