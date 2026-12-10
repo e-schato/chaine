@@ -63,6 +63,7 @@ CALCULS = [
     ("travail", "output/*/escriptorium/*.xml"),
     ("travail", "output/*/alto_raw/*.xml"),  # base des pages ; zones et cadres y sont corrigés à la main
     ("travail", "essais/**/*"),
+    ("travail", "biblio/**/*"),  # bibliographie de travail : PDF retéléchargeables
     ("travail", "data/manifests/index.tsv"),
     ("entrainement", "**/*"),
 ]
