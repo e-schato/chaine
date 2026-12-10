@@ -48,8 +48,9 @@ HUMAIN = [
     ("entrainement", "norm/**/*"),
     ("entrainement", "ocr/*.jsonl"),
     ("chaine", "scripts/*.py"), ("chaine", "scripts/*.sh"), ("chaine", "scripts/*.swift"),
-    ("chaine", "README.md"), ("chaine", "requirements.txt"),
-    ("site", "construire.py"), ("site", "static/*"), ("site", "README.md"), ("site", "requirements.txt"),
+    ("chaine", "README.md"), ("chaine", "requirements.txt"), ("chaine", "tests/*.py"),
+    ("chaine", "vendor/LADAS2TEI/ladas2tei/*.py"), ("chaine", "vendor/LADAS2TEI/tests/*.py"),  # fork, si pas poussé
+    ("site", "construire.py"), ("site", "static/*"), ("site", "README.md"), ("site", "requirements.txt"), ("site", "tests/*.py"),
     ("site", ".github/**/*"),
     (".", "LISEZMOI.md"),
 ]
@@ -60,6 +61,7 @@ CALCULS = [
     ("travail", "output/*/*.tei.xml"),
     ("travail", "output/*/iiif.json"),
     ("travail", "output/*/escriptorium/*.xml"),
+    ("travail", "output/*/alto_raw/*.xml"),  # base des pages ; zones et cadres y sont corrigés à la main
     ("travail", "essais/**/*"),
     ("travail", "data/manifests/index.tsv"),
     ("entrainement", "**/*"),

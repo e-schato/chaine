@@ -214,3 +214,22 @@ puis demander à Claude, dans une session Claude Code : « fais une passe de nor
 Dans `decide.py`, recharger la page fait apparaître les lignes relues par Qwen depuis le lancement, et le bouton « Appliquer à l'ALTO ce qui est tranché » remplace `apply_decisions.py`. On peut appuyer autant de fois qu'on veut.
 
 Dans la TEI, `<pb>` porte `@n` (n° de page), `@facs` (image IIIF en ligne, sinon fichier local) et `@corresp` (identifiant IIIF de la page). Options utiles : `--pages 1-10` et `--device cpu` (OCR), `--norm none|marian|m2m|both` (TEI).
+
+## Tests et contrôle avant de committer
+
+Chaque problème rencontré sur le corpus devient un test (date et livre en commentaire) :
+
+- `tests/test_regressions.py` : découpage en segments, rattachement des décisions, lignes d'une phrase ;
+- `vendor/LADAS2TEI/tests/test_structure.py` : structure produite par LADAS2TEI (sauts de page, zones) ;
+- `../site/tests/test_rendu.py` : ce que chaque vue du site affiche ou masque.
+
+```
+.venv/bin/python -m pytest -q tests vendor/LADAS2TEI/tests
+(cd ../site && ../chaine/.venv/bin/python -m pytest -q tests)
+```
+
+Les tests de la chaîne travaillent dans un dossier temporaire : ils ne touchent jamais `travail/`.
+Avant de committer un changement de LADAS2TEI ou de `tei_segments.py`, lancer aussi
+`.venv/bin/python scripts/controle_corpus.py` : il reconstruit chaque TEI en mémoire, sans rien écrire, et
+signale les pages dans le désordre, les décisions de normalisation qui perdraient leur segment, les blocs
+non segmentés et les césures mal recollées.
