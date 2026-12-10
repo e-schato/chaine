@@ -317,6 +317,51 @@ def publier(doc_id: str, ustc: int | None = None, hors_ustc: bool = False, corpu
     return {"id": ident, "deja": bool(existant), "chemin": str(lieu), "ustc": ustc}
 
 
+# --------------------------------------------------------------------------- envoi sur GitHub (bouton du tableau)
+
+ENVOYABLES = ("tei/", "catalogue.csv", "README.md")  # seuls fichiers que le tableau envoie lui-même
+
+
+def _git(corpus: Path, *args, timeout: int = 20):
+    import os
+    import subprocess
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")  # jamais d'invite de mot de passe : échec franc
+    return subprocess.run(["git", "-C", str(corpus), *args], capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def a_envoyer(corpus: Path | None = None) -> dict:
+    """Ce qui attend dans le dépôt du corpus : fichiers changés (non commités) et commits non poussés."""
+    corpus = corpus or CORPUS_LIBELLES
+    if not (corpus / ".git").exists():
+        return {"fichiers": [], "commits": 0}
+    st = _git(corpus, "status", "--porcelain", "--untracked-files=all")
+    fichiers = [l[3:].strip().strip('"') for l in st.stdout.splitlines() if l.strip()]
+    ahead = _git(corpus, "rev-list", "--count", "@{u}..HEAD")
+    return {"fichiers": fichiers, "commits": int(ahead.stdout.strip() or 0) if ahead.returncode == 0 else 0}
+
+
+def envoyer(corpus: Path | None = None) -> str:
+    """Commite les TEI publiées et le catalogue, puis pousse le dépôt du corpus. Refuse tout autre fichier
+    (rien d'interne ne doit partir : Excel, choix de notices, décisions…)."""
+    corpus = corpus or CORPUS_LIBELLES
+    etat = a_envoyer(corpus)
+    autres = [f for f in etat["fichiers"] if not f.startswith(ENVOYABLES)]
+    if autres:
+        raise Refus("fichiers inattendus dans le dépôt du corpus, à regarder à la main : " + ", ".join(autres))
+    if etat["fichiers"]:
+        ids = sorted({Path(f).stem for f in etat["fichiers"] if f.startswith("tei/")})
+        _git(corpus, "add", "--", *etat["fichiers"])
+        msg = ("Publication : " + ", ".join(ids)) if ids else "Catalogue mis à jour"
+        c = _git(corpus, "commit", "-q", "-m", msg)
+        if c.returncode:
+            raise Refus("commit impossible : " + (c.stderr or c.stdout).strip()[:300])
+    p = _git(corpus, "push", timeout=120)
+    if p.returncode:
+        raise Refus("envoi sur GitHub impossible (" + (p.stderr.strip().splitlines() or ["?"])[-1][:200]
+                    + f"). Dans un terminal : cd {corpus} && git push")
+    return "Corpus envoyé sur GitHub. Pour mettre le site à jour : Actions → « Publier le site »."
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--id", help="identifiant du livre dans la chaîne (dossier travail/output/<id>)")

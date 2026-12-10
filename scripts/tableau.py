@@ -307,6 +307,7 @@ def state() -> dict:
     return {"livres": books, "lots": lots(procs), "processus": other, "file": q, "ecartes": batch.ecartes(),
             "claude_demandes": claude_norm.requests(), "claude_precisions": claude_norm.precisions(), "vitesses": step_rates(), "essai": essai_exemples_norm.etat(),
             "disque": round(shutil.disk_usage(ROOT).free / 1e9, 1), "reseau": online(),
+            "corpus_a_envoyer": publier.a_envoyer(),
             "sauvegarde": sauvegarder.lire_etat(), "aujourdhui": time.strftime("%Y-%m-%d"),
             "heure": time.strftime("%H:%M:%S"), "maintenant": time.time()}
 
@@ -574,6 +575,13 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
             return {"erreur": f"Non publié : {e}"}
         return {"message": f"{doc_id} {'republié' if r['deja'] else 'publié'} sous {r['id']} ({r['chemin']}). "
                            "Le dépôt du corpus n'est pas encore envoyé sur GitHub."}
+    if action == "envoyer_corpus":  # commit + push du dépôt du corpus (bouton, après confirmation)
+        try:
+            return {"message": publier.envoyer()}
+        except publier.Refus as e:
+            return {"erreur": str(e)}
+        except Exception as e:  # noqa: BLE001  (réseau, délai)
+            return {"erreur": f"envoi impossible : {e}"}
     if action in ("demander_claude", "annuler_claude"):
         if action == "annuler_claude":
             claude_norm.set_request(doc_id, False)
@@ -729,7 +737,7 @@ tr.fini td{color:#999;background:#f4f4f4}tr.fini .sg{opacity:.45}tr.fini button{
 </style>
 <header id="hd">
  <div class="row"><h1>e-schato — tableau de bord</h1>
-  <span id="disk" class="pill"></span><span id="net" class="pill"></span><span id="sauv" class="pill" style="cursor:pointer" onclick="sauver()"></span><span id="counts" class="id"></span>
+  <span id="disk" class="pill"></span><span id="net" class="pill"></span><span id="sauv" class="pill" style="cursor:pointer" onclick="sauver()"></span><span id="corpus" class="pill" style="cursor:pointer;background:#fff3cd" onclick="envoyerCorpus(false)" title="Des publications attendent d'être envoyées sur GitHub" hidden></span><span id="counts" class="id"></span>
   <span id="msg"></span><span id="clock" class="id"></span></div>
 </header>
 <section id="zones">
@@ -926,6 +934,8 @@ function header(){const b=Object.entries(S.livres).filter(([d])=>S.ecartes[d]===
  $("disk").textContent=`Disque : ${S.disque} Go libres`;$("disk").className="pill "+(S.disque<15?"ko":"ok");
  $("net").textContent=S.reseau?"Réseau : oui":"Réseau : non (hors ligne)";$("net").className="pill "+(S.reseau?"ok":"ko");
  const V=S.sauvegarde||{},vj=V.date?Math.round((new Date(S.aujourdhui)-new Date(V.date))/864e5):null;
+ {const c=S.corpus_a_envoyer||{fichiers:[],commits:0},n=c.fichiers.filter(f=>f.startsWith("tei/")).length;
+  $("corpus").hidden=!(c.fichiers.length||c.commits);$("corpus").textContent=`Corpus : à envoyer sur GitHub${n?" ("+n+" TEI)":""}`}
  $("sauv").textContent=V.erreur?"Sauvegarde : erreur":vj===null?"Sauvegarde : jamais":vj===0?`Sauvegarde : ${V.heure}`:`Sauvegarde : il y a ${vj} j`;
  $("sauv").className="pill "+(!V.erreur&&vj!==null&&vj<=1?"ok":"ko");
  $("sauv").title=V.erreur?`${V.erreur} (essai du ${V.essai}) — cliquer pour réessayer`:V.date?`Dernière sauvegarde vers OneDrive le ${V.date} à ${V.heure} : ${V.fichiers} fichiers, ${V.instantanes} instantanés quotidiens — cliquer pour sauvegarder maintenant`:"Aucune sauvegarde encore — cliquer pour sauvegarder maintenant";
@@ -946,7 +956,7 @@ async function act(a,id,extra){if(a==="archive"&&!confirm("Envoyer "+id+" sur On
 function sauver(){if(confirm("Sauvegarder maintenant vers OneDrive ?\nDécisions, mémoire, listes de travail, Excel, données d'entraînement et code (pas les images ni les modèles)."))act("sauvegarder",null)}
 function demanderClaude(id){const n=prompt(`Demander à Claude de relire ${id}.\nLaissez vide pour une passe complète sur la normalisation, ou précisez le point à regarder (page, phrase, doute) :`,"");
  if(n===null)return;act("demander_claude",id,{raison:n.trim()||null})}
-function publier(id){const r=T[id]||{},b=S.livres[id],extra={};
+async function publier(id){const r=T[id]||{},b=S.livres[id],extra={};
  if(b.publie){if(!confirm(`Republier ${id} sous ${b.publie} ?\nLa TEI publiée est remplacée par la TEI actuelle, nettoyée. L'identifiant ne change pas.`))return}
  else if(r.ustc){if(!confirm(`Publier ${id} sous l'identifiant ustc-${r.ustc} ?\nLa TEI nettoyée (sans note ni lien de secours de l'Excel) est copiée dans le dépôt du corpus. Un identifiant publié ne change plus.`))return}
  else{const u=prompt(`${id} n'a pas de n° USTC dans l'Excel.\nCherchez le livre sur ustc.ac.uk et saisissez son n°.\nLaissez vide s'il est absent de l'USTC : il recevra un numéro eschato-NNNN.\nUn identifiant publié ne change plus.`,"");if(u===null)return;
@@ -955,7 +965,12 @@ function publier(id){const r=T[id]||{},b=S.livres[id],extra={};
   else{if(!confirm(`Confirmer que ${id} est absent de l'USTC ?\nIl sera publié sous un numéro eschato-NNNN, définitif.`))return;extra.hors_ustc=true}}
  const cl=(b.norm_etat||{}).claude||0;if(cl&&!confirm(`${cl} proposition(s) de Claude ne sont pas encore tranchées. Publier quand même ?`))return;
  if(!b.fait.tranche_norm&&!confirm("Vous n'avez pas encore tranché la normalisation de ce livre (le site l'indiquera « automatique »). Publier quand même ?"))return;
- act("publier",id,extra)}
+ await act("publier",id,extra);
+ if(!/^Non publié/.test($("msg").textContent))envoyerCorpus(true)}
+async function envoyerCorpus(apres){const c=(S&&S.corpus_a_envoyer)||{fichiers:[],commits:0};
+ const q=apres?"Livre publié dans le dépôt du corpus (sur cet ordinateur).\n\nL'envoyer maintenant sur GitHub ?\n(TEI et catalogue seulement ; il faudra ensuite relancer le site : Actions → « Publier le site »)"
+  :`Envoyer le dépôt du corpus sur GitHub ?\n${c.fichiers.length} fichier(s) à enregistrer, ${c.commits} enregistrement(s) en attente d'envoi.\n(Il faudra ensuite relancer le site : Actions → « Publier le site »)`;
+ if(!confirm(q))return;await act("envoyer_corpus",null)}
 function revUrl(k,id){return "/livre/"+encodeURIComponent(id)+"/"+k+"/"}
 // « Relecture suivante » des interfaces : première relecture de la pile, hors celle qu'on quitte
 function suivant(k,id){const x=pile().find(x=>!(x.id===id&&x.k===k));

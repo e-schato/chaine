@@ -253,3 +253,28 @@ def test_script_des_pages_sans_chaine_coupee():
         sans = re.sub(r"`[^`]*`", "", sans)  # gabarits sur une ligne
         sans = re.sub(r'"[^"]*"', "", sans)
         assert sans.count("'") % 2 == 0, f"ligne {n} du script : apostrophe non refermée : {ligne[:80]}"
+
+
+def test_envoi_du_corpus(tmp_path):
+    # 2026-12-10 : bouton « envoyer sur GitHub » après « Publier » ; seuls les TEI et le catalogue partent
+    import subprocess
+    import pytest
+    import publier
+    g = lambda *a, cwd=None: subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True)
+    g("init", "-q", "--bare", str(tmp_path / "distant.git"))
+    g("clone", "-q", str(tmp_path / "distant.git"), str(tmp_path / "corpus"))
+    c = tmp_path / "corpus"
+    g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "départ", cwd=c)
+    g("push", "-q", "-u", "origin", "HEAD", cwd=c)
+    g("config", "user.name", "t", cwd=c); g("config", "user.email", "t@t", cwd=c)
+    (c / "tei").mkdir()
+    (c / "tei" / "eschato-0009.xml").write_text("<TEI/>", encoding="utf-8")
+    (c / "catalogue.csv").write_text("id\n", encoding="utf-8")
+    assert len(publier.a_envoyer(c)["fichiers"]) == 2
+    publier.envoyer(c)
+    assert publier.a_envoyer(c) == {"fichiers": [], "commits": 0}
+    log = g("--git-dir", str(tmp_path / "distant.git"), "log", "--oneline").stdout
+    assert "Publication : eschato-0009" in log
+    (c / "notices_choisies.tsv").write_text("x", encoding="utf-8")  # fichier interne : jamais envoyé
+    with pytest.raises(publier.Refus):
+        publier.envoyer(c)
