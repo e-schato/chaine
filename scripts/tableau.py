@@ -832,15 +832,21 @@ function nextAct(id,b){const f=b.fait,e=b.norm_etat||{};const qpos=S.file.attent
  if(b.transcription)return["tei_transcription","Refaire la TEI","Transcription corrigée pendant la normalisation (le "+b.transcription+") : la reporter dans la TEI, sans relancer Qwen ni rouvrir vos relectures",1];
  if(!f.images&&!S.reseau)return["","Traiter","Hors ligne : les images de ce livre ne sont pas encore téléchargées. Il faut Internet pour le traiter.",-1];
  if(!f.qwen||(f.tranche&&!f.qwen_norm))return["traiter","Traiter",f.images?"Faire maintenant tout ce qui reste pour ce livre":"Télécharger les images puis faire tout ce qui reste pour ce livre",1];
- if(b.tei&&f.tranche_norm&&!b.publie&&!npend(b)&&!(e.claude>0))return["publier","Publier","Livre terminé : copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)",1];
+ if(b.tei&&f.tranche_norm&&!b.publie&&!npend(b)&&!(e.claude>0)){
+  // relecture complète faite : d'abord une passe Claude (si aucune n'a été faite), puis publier
+  if(S.claude_demandes[id]!==undefined)return["","Claude demandé","Passe Claude demandée le "+S.claude_demandes[id]+" : dites à Claude « fais les demandes Claude » ; ses propositions apparaîtront ici",-1];
+  if(!e.claude_total)return["claude_livre","Relecture par Claude","Votre relecture est faite : Claude relit toute la normalisation (contresens, mots coupés, noms propres) ; vous tranchez ses propositions, puis vous publiez",1];
+  return["publier","Publier","Livre terminé : copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)",1]}
  return null}
 // livre publié sans rien en attente (relecture, propositions de Claude, demande, TEI à refaire, calcul) : ligne grisée
 function fini(id,b){return !!(b&&b.publie&&!nextAct(id,b)&&!b.transcription&&!npend(b)&&!((b.norm_etat||{}).claude>0)&&S.claude_demandes[id]===undefined&&!b.en_cours.length)}
-function actBtn(id,n,cls){if(!n)return"";const[a,l,t,m]=n;const go=a==="publier"?`publier('${esc(id)}')`:`act('${a}','${esc(id)}')`;
+function actBtn(id,n,cls){if(!n)return"";const[a,l,t,m]=n;const go=a==="publier"?`publier('${esc(id)}')`:a==="claude_livre"?`act('demander_claude','${esc(id)}')`:`act('${a}','${esc(id)}')`;
  return m<0?`<button class="main" disabled title="${esc(t)}">${l}</button>`:`<button class="${m?"main":cls||"sec"}" title="${esc(t)}" onclick="${go}">${l}</button>`}
-function acts(r,b){if(!b)return"";const id=r.doc_id;
+function acts(r,b){if(!b)return"";const id=r.doc_id;const nx=nextAct(id,b);
+ // étape Claude proposée : publier reste possible sans elle
+ if(nx&&(nx[0]==="claude_livre"||nx[1]==="Claude demandé"))return actBtn(id,nx)+` <button class="sec" title="Publier sans passe Claude" onclick="publier('${esc(id)}')">Publier</button> <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`;
  const cl=b.fait.tranche&&S.ecartes[id]===undefined?` <button class="sec" title="Demander à Claude de relire ce livre (passe complète) ou un point précis" onclick="demanderClaude('${esc(id)}')">Claude</button>`:"";
- return actBtn(id,nextAct(id,b))+cl+` <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`}
+ return actBtn(id,nx)+cl+` <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`}
 function rank(r){const b=S.livres[r.doc_id];if(!b)return[1,0,r.pages??1e9];
  // avancement : nombre d'étapes faites (normalisation tranchée comprise), du plus avancé au moins avancé ; puis taille
  const n=[...COLS.map(c=>c[0]),"tranche_norm"].filter(k=>b.fait[k]).length;
