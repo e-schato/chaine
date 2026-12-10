@@ -226,3 +226,17 @@ def test_passe_claude_seg_id_en_double(tmp_path, monkeypatch):
     import json
     r = json.loads((n / "claude.jsonl").read_text(encoding="utf-8"))
     assert r["orig"] == "SCAVOIR FAISONS" and r["proposal"] == "SAVOIR FAISONS"
+
+
+def test_demandes_claude_avec_precisions(tmp_path, monkeypatch):
+    # 2026-12-10 : demander à Claude depuis une page, un segment ou le tableau (passe complète)
+    import claude_norm
+    monkeypatch.setattr(claude_norm, "REQUESTS", tmp_path / "passes_claude.tsv")
+    claude_norm.set_request("x", True)
+    assert claude_norm.precisions() == {"x": []}  # passe complète
+    claude_norm.set_request("x", True, "mise en page p. 3 : lettrine | ordre ?")
+    claude_norm.set_request("x", True, "mise en page p. 3 : lettrine / ordre ?")  # déjà noté
+    claude_norm.set_request("y", True, "normalisation s21 : Roi ou Reine ?")
+    assert claude_norm.precisions() == {"x": ["mise en page p. 3 : lettrine / ordre ?"], "y": ["normalisation s21 : Roi ou Reine ?"]}
+    claude_norm.set_request("x", False)
+    assert list(claude_norm.requests()) == ["y"]

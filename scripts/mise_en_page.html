@@ -36,6 +36,7 @@ __NAV__
  <select id="averif"><option value="">Pages à vérifier…</option></select>
  <button id="annuler" title="Défaire la dernière correction de mise en page de ce livre">Annuler la dernière correction</button>
  <button id="fini" title="Toutes les pages sont justes : la TEI et la normalisation peuvent être calculées">Mise en page terminée</button>
+ <button id="claude" title="Un doute sur cette page : Claude la regardera et corrigera quand vous le lui direz">Demander à Claude (cette page)</button>
  <button id="tei" title="Reporter les corrections dans la TEI (file d'attente du tableau)">Refaire la TEI</button>
  <span id="msg"></span>
 </div>
@@ -125,6 +126,9 @@ document.addEventListener("keydown",e=>{if(e.target.tagName=="SELECT"||e.target.
 $("annuler").onclick=async()=>{const r=await fetch("annuler",{method:"POST",headers:{"X-Livre":ID},body:JSON.stringify({page:N})});
   if(!r.ok){msg(await r.text(),1);return}P=await r.json();N=P.page;
   msg(P.annule?`Annulé : ${P.annule.op} (page ${P.annule.page}).`:"Rien à annuler.");dessiner();alertes()};
+$("claude").onclick=async()=>{const n=prompt(`Qu'est-ce qui ne va pas sur la page ${N} ? (zones, ordre, lettrine, texte…)`,"");if(n===null)return;
+  const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"demander_claude",id:ID,raison:`mise en page p. ${N} : ${n.trim()||"à vérifier"}`})})).json();
+  msg(r.erreur||r.message,!!r.erreur)};
 $("fini").onclick=async()=>{const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"page_terminee",id:ID})})).json();
   msg(r.erreur||r.message,!!r.erreur)};
 $("tei").onclick=async()=>{const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"tei_transcription",id:ID})})).json();

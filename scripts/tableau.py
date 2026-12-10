@@ -305,7 +305,7 @@ def state() -> dict:
     if q["courant"] and not batch.alive(q["courant"]["pid"]):
         q["courant"] = None
     return {"livres": books, "lots": lots(procs), "processus": other, "file": q, "ecartes": batch.ecartes(),
-            "claude_demandes": claude_norm.requests(), "vitesses": step_rates(), "essai": essai_exemples_norm.etat(),
+            "claude_demandes": claude_norm.requests(), "claude_precisions": claude_norm.precisions(), "vitesses": step_rates(), "essai": essai_exemples_norm.etat(),
             "disque": round(shutil.disk_usage(ROOT).free / 1e9, 1), "reseau": online(),
             "sauvegarde": sauvegarder.lire_etat(), "aujourdhui": time.strftime("%Y-%m-%d"),
             "heure": time.strftime("%H:%M:%S"), "maintenant": time.time()}
@@ -578,12 +578,14 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
         if action == "annuler_claude":
             claude_norm.set_request(doc_id, False)
             return {"message": f"{doc_id} : demande de passe Claude annulée."}
-        if not (OUTPUT / doc_id / "norm" / "qwen.jsonl").exists():
-            return {"erreur": "La normalisation de ce livre n'a pas encore été relue par Qwen (pastille « Nq »)."}
-        claude_norm.export(doc_id)
-        claude_norm.set_request(doc_id, True)
-        return {"message": f"{doc_id} : passe Claude demandée. Dites à Claude « fais les passes Claude demandées » "
-                           "(Internet nécessaire) ; ses propositions apparaîtront ici (« Cl n »)."}
+        # reason : point précis (une page, un segment, un doute) ; sans : passe complète sur la normalisation
+        if (OUTPUT / doc_id / "norm" / "qwen.jsonl").exists():
+            claude_norm.export(doc_id)
+        elif not reason:
+            return {"erreur": "Pas encore de normalisation pour ce livre : précisez ce que Claude doit regarder."}
+        claude_norm.set_request(doc_id, True, reason)
+        return {"message": f"{doc_id} : demande à Claude notée{' (' + reason + ')' if reason else ' (passe complète)'}. "
+                           "Dites à Claude « fais les demandes Claude » ; ses propositions apparaîtront ici à trancher."}
     if action in ("ecarter", "reintegrer"):
         cur = batch.ecartes()
         if action == "ecarter":
@@ -801,7 +803,7 @@ function etapes(r,b){if(!b)return `<span class="id">${esc(r.manifeste)}</span>`;
  if(S.ecartes[r.doc_id]!==undefined)return `<span class="id">écarté${S.ecartes[r.doc_id]?" : "+esc(S.ecartes[r.doc_id]):""}</span>`;
  const segs=PH.map(P=>{const[c,t]=phase(r,b,P);return `<span class="sg ${P.human?"hu":""} ${c}" title="${esc(P.lab+"\n"+t)}"></span>`}).join("");
  const[c,t]=statut(r,b);const e=b.norm_etat||{},d=S.claude_demandes[r.doc_id];
- const extra=(e.claude_total?` <span class="mini ${e.claude?"h":"f"}" title="Passe Claude : ${e.claude?e.claude+" propositions à trancher":"toutes tranchées"}">Claude</span>`:d!==undefined?` <span class="mini w" title="Passe Claude demandée le ${esc(d)}">Claude demandé</span>`:"")
+ const extra=(e.claude_total?` <span class="mini ${e.claude?"h":"f"}" title="Passe Claude : ${e.claude?e.claude+" propositions à trancher":"toutes tranchées"}">Claude</span>`:d!==undefined?` <span class="mini w" title="Demandé à Claude le ${esc(d)} : ${esc(((S.claude_precisions||{})[r.doc_id]||[]).join("\n")||"passe complète")}">Claude demandé</span>`:"")
   +(b.onedrive?` <span class="mini f" title="Envoyé sur OneDrive">OneDrive</span>`:"");
  return `<div class="segs">${segs}</div><div class="st ${c}">${esc(t)}${extra}</div>${bar(b)}`}
 // relecture de Qwen en attente : des cas restent à trancher, ou le livre n'est pas noté terminé (sauf si des
@@ -826,11 +828,13 @@ function nextAct(id,b){const f=b.fait,e=b.norm_etat||{};const qpos=S.file.attent
  if(b.transcription)return["tei_transcription","Refaire la TEI","Transcription corrigée pendant la normalisation (le "+b.transcription+") : la reporter dans la TEI, sans relancer Qwen ni rouvrir vos relectures",1];
  if(!f.images&&!S.reseau)return["","Traiter","Hors ligne : les images de ce livre ne sont pas encore téléchargées. Il faut Internet pour le traiter.",-1];
  if(!f.qwen||(f.tranche&&!f.qwen_norm))return["traiter","Traiter",f.images?"Faire maintenant tout ce qui reste pour ce livre":"Télécharger les images puis faire tout ce qui reste pour ce livre",1];
+ if(b.tei&&f.tranche_norm&&!b.publie&&!npend(b)&&!(e.claude>0))return["publier","Publier","Livre terminé : copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)",1];
  return null}
-function actBtn(id,n,cls){if(!n)return"";const[a,l,t,m]=n;
- return m<0?`<button class="main" disabled title="${esc(t)}">${l}</button>`:`<button class="${m?"main":cls||"sec"}" title="${esc(t)}" onclick="act('${a}','${esc(id)}')">${l}</button>`}
+function actBtn(id,n,cls){if(!n)return"";const[a,l,t,m]=n;const go=a==="publier"?`publier('${esc(id)}')`:`act('${a}','${esc(id)}')`;
+ return m<0?`<button class="main" disabled title="${esc(t)}">${l}</button>`:`<button class="${m?"main":cls||"sec"}" title="${esc(t)}" onclick="${go}">${l}</button>`}
 function acts(r,b){if(!b)return"";const id=r.doc_id;
- return actBtn(id,nextAct(id,b))+` <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`}
+ const cl=b.fait.tranche&&S.ecartes[id]===undefined?` <button class="sec" title="Demander à Claude de relire ce livre (passe complète) ou un point précis" onclick="demanderClaude('${esc(id)}')">Claude</button>`:"";
+ return actBtn(id,nextAct(id,b))+cl+` <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`}
 function rank(r){const b=S.livres[r.doc_id];if(!b)return[1,0,r.pages??1e9];
  // avancement : nombre d'étapes faites (normalisation tranchée comprise), du plus avancé au moins avancé ; puis taille
  const n=[...COLS.map(c=>c[0]),"tranche_norm"].filter(k=>b.fait[k]).length;
@@ -919,13 +923,15 @@ async function load(){S=await (await fetch("/etat")).json();header();render();if
 async function act(a,id,extra){if(a==="archive"&&!confirm("Envoyer "+id+" sur OneDrive ?"))return;
  if(a==="arreter"&&!confirm("Vider la file et arrêter tous les calculs ?"))return;
  if(a==="stopper"&&!confirm("Arrêter le calcul sur "+id+" ?"))return;
- if(a==="demander_claude"&&!confirm("Demander une passe Claude sur "+id+" ?\nClaude relira la normalisation quand vous le lui direz (Internet, jetons) ; vous trancherez ensuite chacune de ses propositions."))return;
+
  let raison=null;if(a==="ecarter"){raison=prompt("Écarter "+id+" du corpus ? Il ne sera plus traité (on peut le réintégrer).\nRaison (facultatif) :","");if(raison===null)return}
  if(a.startsWith("decide")){location.href=revUrl(a.slice(7),id);return}
  $("msg").textContent="…";
  const r=await (await fetch("/action",{method:"POST",body:JSON.stringify(Object.assign({action:a,id,raison},extra||{}))})).json();
  $("msg").textContent=r.erreur||r.message;setTimeout(load,1500)}
 function sauver(){if(confirm("Sauvegarder maintenant vers OneDrive ?\nDécisions, mémoire, listes de travail, Excel, données d'entraînement et code (pas les images ni les modèles)."))act("sauvegarder",null)}
+function demanderClaude(id){const n=prompt(`Demander à Claude de relire ${id}.\nLaissez vide pour une passe complète sur la normalisation, ou précisez le point à regarder (page, phrase, doute) :`,"");
+ if(n===null)return;act("demander_claude",id,{raison:n.trim()||null})}
 function publier(id){const r=T[id]||{},b=S.livres[id],extra={};
  if(b.publie){if(!confirm(`Republier ${id} sous ${b.publie} ?\nLa TEI publiée est remplacée par la TEI actuelle, nettoyée. L'identifiant ne change pas.`))return}
  else if(r.ustc){if(!confirm(`Publier ${id} sous l'identifiant ustc-${r.ustc} ?\nLa TEI nettoyée (sans note ni lien de secours de l'Excel) est copiée dans le dépôt du corpus. Un identifiant publié ne change plus.`))return}
@@ -966,7 +972,8 @@ function drawFiche(){const id=FID;if(!id||!S)return;const r=T[id]||{doc_id:id,ti
   f.qwen_norm?A("decide_norm","Relecture norm.","Ouvrir l'interface de décision de la normalisation"):"",
   en.claude_total?A("decide_claude","Propositions Claude","Ouvrir les propositions de Claude"):"",
   b.transcription?A("tei_transcription","Refaire la TEI (corrections)","Reporter dans la TEI la transcription ou la mise en page corrigées, sans relancer Qwen ni rouvrir vos relectures"):"",
-  f.qwen_norm&&!en.claude_total?(S.claude_demandes[id]!==undefined?A("annuler_claude","Annuler la passe Claude"):A("demander_claude","Demander une passe Claude","Claude relira la normalisation quand vous le lui direz ; vous trancherez ses propositions")):"",
+  S.claude_demandes[id]!==undefined?A("annuler_claude","Annuler la demande à Claude"):"",
+  `<button title="Claude relira la normalisation (passe complète) ou le point que vous précisez ; vous trancherez ses propositions" onclick="demanderClaude('${esc(id)}')">Demander à Claude</button>`,
   f.tranche&&!b.en_cours.length?A("tei","Refaire la TEI","Régénérer la TEI et relire les segments changés"):"",
   b.tei&&f.tranche&&!b.en_cours.length?`<button title="Copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)" onclick="publier('${esc(id)}')">${b.publie?"Republier ("+esc(b.publie)+")":"Publier"}</button>`:"",
   f.ocr&&!b.onedrive&&!b.en_cours.length?A("archive","Envoyer sur OneDrive","Libère de la place une fois envoyé"):"",

@@ -301,7 +301,7 @@ __NAV__
 <div><span id="blab">Normalisation (M2M100)</span> <small style="color:#888">— cliquer pour la garder</small></div><div id="base" class="t base pick" title="Garder ce texte (O)"></div>
 <div><span id="plab">Proposition (Qwen3.5)</span> <small style="color:#888">— cliquer pour l'accepter</small></div><div id="prop" class="t prop pick" title="Accepter la proposition (A)"></div>
 <div>Verdict</div><div id="verdict" class="t verdict"></div>
-<p class="btns"><button class="ok" data-k="a">Accepter la proposition (A)</button><button data-k="o">Garder le texte du dessus (O)</button><button data-k="e">Éditer (E)</button><button data-k="ArrowLeft">←</button><button data-k="ArrowRight">→</button><button data-k="n">Prochain non tranché (N)</button></p>
+<p class="btns"><button class="ok" data-k="a">Accepter la proposition (A)</button><button data-k="o">Garder le texte du dessus (O)</button><button data-k="e">Éditer (E)</button><button data-k="ArrowLeft">←</button><button data-k="ArrowRight">→</button><button data-k="n">Prochain non tranché (N)</button><button id="doute" type="button" title="Vous hésitez : Claude regardera ce segment quand vous le lui direz ; vous pouvez trancher autre chose en attendant">Doute : demander à Claude</button></p>
 <p class="bar"><button id="finish">Livre terminé : reporter les décisions dans la TEI</button><span id="finished"></span></p>
 <div id="ed" hidden><textarea id="inp" rows="2"></textarea><div class="bar">Entrée : enregistrer · Échap : annuler</div></div>
 <p class="bar"><kbd>A</kbd> accepter <kbd>O</kbd> garder le texte du dessus <kbd>E</kbd> éditer
@@ -367,6 +367,9 @@ $('finish').onclick=async()=>{const left=C.filter(c=>!D[c.key]).length;
  $('finished').textContent=`Normalisation notée terminée : ${r.changed} segments modifiés dans la TEI.`;$('finish').blur()};
 const pick=(id,k)=>$(id).onclick=()=>{if(window.getSelection().isCollapsed&&$('ed').hidden)press(k)};
 pick('prop','a');pick('base','o');
+$('doute').onclick=async()=>{const c=C[i];if(!c)return;const n=prompt('Votre doute sur ce segment (facultatif) :','');if(n===null)return;
+ const r=await (await fetch('/action',{method:'POST',body:JSON.stringify({action:'demander_claude',id:'__ID__',raison:`normalisation ${c.seg_id||''} « ${c.orig.slice(0,40)}… »${n.trim()?' : '+n.trim():''}`})})).json();
+ alert(r.erreur||r.message)};
 fetch('cases').then(r=>r.json()).then(j=>{C=j.cases;D=j.decisions;P=j.passe;LG=j.lignes||{};TRF=j.transcription||'';if(P==='claude')document.title='Passe Claude — '+document.title;if(j.finished)$('finished').textContent='Normalisation notée terminée le '+j.finished+'. Une nouvelle décision la rouvre.';i=Math.max(0,C.findIndex(c=>!D[c.key]));show()});
 </script></html>"""
 

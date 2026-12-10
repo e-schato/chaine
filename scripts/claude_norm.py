@@ -14,9 +14,11 @@
 Les décisions de cette passe portent "passe": "claude" dans norm/decisions.jsonl ; la TEI prend la
 dernière décision de chaque segment, toutes passes confondues.
 
-Demandes : le bouton « demander une passe Claude » du tableau de bord fait l'export et note le livre
-dans data/passes_claude.tsv ; il suffit ensuite de dire à Claude « fais les passes Claude demandées »
-(liste : claude_norm.py demandes). L'import retire le livre de la liste.
+Demandes : les boutons « Claude » (ligne du tableau de bord, fiche), « Demander à Claude (cette page) »
+(mise en page) et « Doute : demander à Claude » (relecture de la normalisation) notent le livre dans
+data/passes_claude.tsv, avec le point précis à regarder s'il y en a un (sinon : passe complète). Il suffit
+ensuite de dire à Claude « fais les demandes Claude » (liste : claude_norm.py demandes). L'import retire
+le livre de la liste.
 
 Usage : .venv/bin/python scripts/claude_norm.py export --id coppiedeslettres00sixt
         .venv/bin/python scripts/claude_norm.py import --id coppiedeslettres00sixt
@@ -34,28 +36,46 @@ from fichiers import read_jsonl
 from memory import last_decisions
 
 from chemins import OUTPUT, DATA
-REQUESTS = DATA / "passes_claude.tsv"  # passes demandées depuis le tableau de bord (doc_id, date)
+REQUESTS = DATA / "passes_claude.tsv"  # demandes faites depuis le tableau de bord (doc_id, date, précisions)
+# précisions : vide = passe complète sur la normalisation ; sinon les points à regarder, séparés par « | »
+# (« p. 3 : la lettrine ? », « segment s21 « SCAVOIR FAISONS… » : Roi ou Reine ? »), demandés depuis
+# une page de la mise en page ou un cas de la relecture de la normalisation.
 
 
-def requests() -> dict[str, str]:
+def _lire() -> dict[str, tuple[str, str]]:
     if not REQUESTS.exists():
         return {}
     out = {}
     for line in REQUESTS.read_text(encoding="utf-8").splitlines()[1:]:
         parts = line.split("\t")
         if parts[0].strip():
-            out[parts[0].strip()] = parts[1].strip() if len(parts) > 1 else ""
+            out[parts[0].strip()] = (parts[1].strip() if len(parts) > 1 else "", parts[2].strip() if len(parts) > 2 else "")
     return out
 
 
-def set_request(doc_id: str, on: bool):
-    reqs = requests()
+def requests() -> dict[str, str]:
+    """Livres pour lesquels Claude est demandé -> date de la demande."""
+    return {d: t for d, (t, _) in _lire().items()}
+
+
+def precisions() -> dict[str, list[str]]:
+    """Livres -> points précis à regarder (liste vide : passe complète)."""
+    return {d: [x.strip() for x in n.split("|") if x.strip()] for d, (_, n) in _lire().items()}
+
+
+def set_request(doc_id: str, on: bool, note: str | None = None):
+    reqs = _lire()
     if on:
-        reqs.setdefault(doc_id, f"{datetime.datetime.now():%Y-%m-%d %H:%M}")
+        t, n = reqs.get(doc_id, (f"{datetime.datetime.now():%Y-%m-%d %H:%M}", ""))
+        note = " ".join((note or "").replace("|", "/").split())
+        if note and note not in n.split(" | "):
+            n = f"{n} | {note}" if n else note
+        reqs[doc_id] = (t, n)
     else:
         reqs.pop(doc_id, None)
     tmp = REQUESTS.with_suffix(".part")
-    tmp.write_text("doc_id\tdemande\n" + "".join(f"{d}\t{t}\n" for d, t in reqs.items()), encoding="utf-8")
+    tmp.write_text("doc_id\tdemande\tprecisions\n" + "".join(f"{d}\t{t}\t{n}\n" for d, (t, n) in reqs.items()),
+                   encoding="utf-8")
     tmp.replace(REQUESTS)
 
 
@@ -122,8 +142,9 @@ def main():
     ap.add_argument("--id")
     args = ap.parse_args()
     if args.action == "demandes":
+        p = precisions()
         for d, t in requests().items():
-            print(f"{d}\tdemandée le {t}")
+            print(f"{d}\tdemandée le {t}\t" + (" | ".join(p.get(d, [])) or "passe complète"))
         return
     if not args.id:
         ap.error("--id est requis pour export et import")
