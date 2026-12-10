@@ -35,12 +35,14 @@ __NAV__
  <button id="suiv" title="Page suivante (→)">→</button>
  <select id="averif"><option value="">Pages à vérifier…</option></select>
  <button id="annuler" title="Défaire la dernière correction de mise en page de ce livre">Annuler la dernière correction</button>
+ <button id="fini" title="Toutes les pages sont justes : la TEI et la normalisation peuvent être calculées">Mise en page terminée</button>
  <button id="tei" title="Reporter les corrections dans la TEI (file d'attente du tableau)">Refaire la TEI</button>
  <span id="msg"></span>
 </div>
 <p class="aide">Cliquez une zone sur l'image pour la retrouver dans la liste. Les zones sont dans l'ordre de lecture.
 Une correction s'applique tout de suite et reste enregistrée (elle survit à une reprise de l'OCR). Quand la page
-est juste, passez à la suivante ; à la fin, « Refaire la TEI ». Repères : <code>travail/biblio/fiche_zones.md</code>.</p>
+est juste, passez à la suivante ; à la fin, « Mise en page terminée » (la TEI et la normalisation partent alors dans
+la file). Sur un livre déjà normalisé : « Refaire la TEI ». Repères : <code>travail/biblio/fiche_zones.md</code>.</p>
 <main><div id="vue"><div id="cadre"><img id="img" alt=""><svg id="svg"></svg></div></div><div id="zones"></div></main>
 <script>
 const ID="__ID__",$=i=>document.getElementById(i);
@@ -118,6 +120,8 @@ document.addEventListener("keydown",e=>{if(e.target.tagName=="SELECT"||e.target.
 $("annuler").onclick=async()=>{const r=await fetch("annuler",{method:"POST",headers:{"X-Livre":ID},body:JSON.stringify({page:N})});
   if(!r.ok){msg(await r.text(),1);return}P=await r.json();N=P.page;
   msg(P.annule?`Annulé : ${P.annule.op} (page ${P.annule.page}).`:"Rien à annuler.");dessiner();alertes()};
+$("fini").onclick=async()=>{const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"page_terminee",id:ID})})).json();
+  msg(r.erreur||r.message,!!r.erreur)};
 $("tei").onclick=async()=>{const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"tei_transcription",id:ID})})).json();
   msg(r.erreur||r.message,!!r.erreur)};
 const m=location.hash.match(/^#p(\d+)/);charger(m?+m[1]:1).then(alertes);

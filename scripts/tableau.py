@@ -540,7 +540,17 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
                            + ", ".join(b["id"] for b in books[:5]) + (" …" if len(books) > 5 else "")}
     if action == "traiter":  # tout ce qui reste à faire pour ce livre (sauf OneDrive)
         return {"message": enqueue(doc_id, CHAIN, "traitement")}
-    if action == "suite":  # bouton « Livre terminé » de decide.py
+    if action == "suite":  # bouton « Livre terminé » de decide.py : la mise en page passe avant la TEI
+        if batch.PAGE_HUMAN not in batch.load_state(doc_id).get("fait", {}):
+            return {"message": f"{doc_id} : OCR terminé. À vous : la mise en page (zones), avant la TEI."}
+        return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI et normalisation")}
+    if action == "page_terminee":  # bouton « Mise en page terminée » de mise_en_page.py
+        batch.mark(doc_id, batch.PAGE_HUMAN, None, 0)
+        fait = batch.load_state(doc_id).get("fait", {})
+        if batch.HUMAN not in fait:
+            return {"message": f"{doc_id} : mise en page notée terminée ; la TEI attend la fin de la relecture de l'OCR."}
+        if "tei" in fait:  # livre déjà normalisé : seulement si des zones ont changé (bouton « Refaire la TEI »)
+            return {"message": f"{doc_id} : mise en page notée terminée."}
         return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI et normalisation")}
     if action == "tei_transcription":  # transcription corrigée depuis la normalisation : TEI seule
         batch.unmark(doc_id, ["tei"])
@@ -745,7 +755,8 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 // Cinq étapes lisibles : trois calculs (barres) et vos deux relectures (ronds)
 const PH=[{k:"img",lab:"Images",steps:["images"]},{k:"ocr",lab:"OCR",steps:["ocr","lettrines","qwen"]},
- {k:"rocr",lab:"Votre relecture de l'OCR",human:1},{k:"norm",lab:"Normalisation (TEI)",steps:["tei","qwen_norm"]},
+ {k:"rocr",lab:"Votre relecture de l'OCR",human:1},{k:"rpage",lab:"Votre relecture de la mise en page",human:1},
+ {k:"norm",lab:"Normalisation (TEI)",steps:["tei","qwen_norm"]},
  {k:"rnorm",lab:"Votre relecture de la normalisation",human:1}];
 const STEPLAB=Object.fromEntries(COLS.map(([k,,t])=>[k,t]));
 function phase(r,b,P){const f=b.fait;
@@ -757,6 +768,8 @@ function phase(r,b,P){const f=b.fait;
   return[P.steps.some(k=>f[k])?"p":"",tip]}
  if(P.k==="rocr"){if(f.tranche)return["f","Relecture de l'OCR terminée le "+f.tranche];if(!f.qwen)return["","Relecture de l'OCR : après la relecture par Qwen"];
   const e=b.ocr_etat;const t=e?` (${e.par_vous} / ${e.a_vous} cas)`:"";return[b.dec_ocr_vous?"p":"h",(b.dec_ocr_vous?"Relecture de l'OCR commencée":"Relecture de l'OCR à faire")+t]}
+ if(P.k==="rpage"){if(f.mise_en_page)return["f","Mise en page relue le "+f.mise_en_page];if(!f.tranche)return["","Mise en page : après la relecture de l'OCR"];
+  return["h","Mise en page à relire (zones, strophes, lignes hors zone), avant la TEI"]}
  if(!f.qwen_norm)return["","Relecture de la normalisation : après la normalisation"];
  const e=b.norm_etat||{},t=e.a_vous!==undefined?` (${e.par_vous} / ${e.a_vous} cas)`:"";
  if(!npend(b))return["f","Relecture de la normalisation terminée le "+f.tranche_norm+t];
@@ -767,6 +780,7 @@ function statut(r,b){const id=r.doc_id,f=b.fait,E=Object.keys(b.erreurs).filter(
  if(qn>=0)return["q",`en file d'attente, n° ${qn+1}`];
  if(E.length)return["e","erreur : "+E.map(k=>STEPLAB[k]).join(", ")];
  if(f.qwen&&!f.tranche){const e=b.ocr_etat;return["h","à vous : relecture de l'OCR"+(e?` (${e.par_vous} / ${e.a_vous})`:"")]}
+ if(f.tranche&&!f.mise_en_page)return["h","à vous : mise en page"];
  if(npend(b)){const e=b.norm_etat||{};return["h","à vous : relecture de la normalisation"+(e.a_vous!==undefined?` (${e.par_vous} / ${e.a_vous})`:"")]}
  const c=b.norm_etat||{};if(c.claude>0)return["h",`à vous : propositions de Claude (${c.claude_total-c.claude} / ${c.claude_total})`];
  if(b.transcription)return["h","à vous : transcription corrigée, TEI à refaire"];
@@ -798,6 +812,7 @@ function nextAct(id,b){const f=b.fait,e=b.norm_etat||{};const qpos=S.file.attent
  if(b.en_cours.length)return b.en_cours.some(k=>k!=="images")?["stopper","Arrêter","Arrêter le calcul sur ce livre ; « Traiter » le reprendra où il en était",0]:null;
  if(qpos>=0)return["retirer","Retirer de la file","Retirer ce livre de la file d'attente",0];
  if(f.qwen&&!f.tranche)return["decide_ocr",b.dec_ocr_vous?"Reprendre l'OCR":"Relire l'OCR","À vous : relire les propositions de Qwen",1];
+ if(f.tranche&&!f.mise_en_page)return["decide_page","Relire la mise en page","À vous : vérifier les zones page par page, avant la TEI",1];
  if(npend(b))return["decide_norm",e.par_vous?"Reprendre la norm.":"Relire la norm.","À vous : relire la normalisation",1];
  if(e.claude)return["decide_claude","Propositions Claude","À vous : trancher les propositions de Claude",1];
  if(b.transcription)return["tei_transcription","Refaire la TEI","Transcription corrigée pendant la normalisation (le "+b.transcription+") : la reporter dans la TEI, sans relancer Qwen ni rouvrir vos relectures",1];
@@ -834,6 +849,7 @@ function pile(){const L=[];
  for(const [id,b] of Object.entries(S.livres)){if(S.ecartes[id]!==undefined)continue;const f=b.fait;
   if(f.qwen&&!f.tranche){const e=b.ocr_etat;L.push({id,k:"ocr",lab:"Relecture OCR",a:"decide_ocr",fait:e?e.par_vous:null,tot:e?e.a_vous:null,
    note:b.en_cours.includes("qwen")?"Qwen relit encore ce livre":""})}
+  if(f.tranche&&!f.mise_en_page)L.push({id,k:"page",lab:"Mise en page",a:"decide_page",fait:null,tot:null,note:""});
   if(npend(b)){const e=b.norm_etat||{};L.push({id,k:"norm",lab:f.tranche_norm?"Normalisation (nouveau)":"Normalisation",a:"decide_norm",
    fait:e.a_vous!==undefined?e.par_vous:null,tot:e.a_vous!==undefined?e.a_vous:null,note:""})}
   const e=b.norm_etat||{};if(e.claude>0)L.push({id,k:"claude",lab:"Propositions Claude",a:"decide_claude",fait:e.claude_total-e.claude,tot:e.claude_total,note:""})}

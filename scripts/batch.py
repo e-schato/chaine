@@ -64,8 +64,11 @@ STEPS = ["images", "ocr", "lettrines", "qwen", "tei", "qwen_norm", "archive"]
 # la normalisation, rattachée au texte des segments, serait en partie à reprendre).
 HUMAN = "tranche"
 NORM_HUMAN = "tranche_norm"  # normalisation relue par vous (bouton « Livre terminé » de decide_norm.py)
+# mise en page (zones) relue par vous, entre l'OCR et la TEI : bouton « Mise en page terminée » de
+# mise_en_page.py. Après la TEI, une correction de zone change les segments déjà relus ; avant, rien à reprendre.
+PAGE_HUMAN = "mise_en_page"
 NEEDS = {"images": [], "ocr": ["images"], "lettrines": ["ocr"], "qwen": ["lettrines"],
-         "tei": ["qwen", HUMAN], "qwen_norm": ["tei"], "archive": ["ocr"]}
+         "tei": ["qwen", HUMAN, PAGE_HUMAN], "qwen_norm": ["tei"], "archive": ["ocr"]}
 NETWORK = {"images", "archive"}
 LOTS = LOGS / "batch" / "lots"  # un fichier par lot en cours : <pid> contenant « attente » ou « travail[\t<id>\t<étape>] »
 
@@ -179,7 +182,7 @@ def report(min_free: float):
     print(f"Index : {len(ok)} livres, {int(ok['pages'].sum())} pages "
           f"({(index['statut'] != 'ok').sum()} notices sans manifeste)")
     errors = []
-    for step in STEPS[:4] + [HUMAN] + STEPS[4:]:
+    for step in STEPS[:4] + [HUMAN, PAGE_HUMAN] + STEPS[4:]:
         books = pages = 0
         for _, r in ok.iterrows():
             st = load_state(r["doc_id"])
@@ -194,6 +197,7 @@ def report(min_free: float):
     def books_with(cond):
         return [r["doc_id"] for _, r in ok.iterrows() if cond(set(load_state(r["doc_id"]).get("fait", {})))]
     for label, ids in (("OCR à trancher avec decide.py", books_with(lambda f: "qwen" in f and HUMAN not in f)),
+                       ("mise en page à relire (tableau)", books_with(lambda f: HUMAN in f and PAGE_HUMAN not in f)),
                        ("normalisation à trancher avec decide_norm.py", books_with(lambda f: "qwen_norm" in f and NORM_HUMAN not in f))):
         if ids:
             print(f"{label} ({len(ids)}) : {', '.join(ids[:10])}{' …' if len(ids) > 10 else ''}")

@@ -137,3 +137,9 @@ def test_zone_sans_cadre_garde_sa_place():
     M.faire(DOC, {"op": "etiquette", "page": 1, "bloc": "d", "label": "MainZone-P"})
     d = next(b for b in etree.parse(str(M.page_path(DOC, 1))).iter(f"{{{A}}}TextBlock") if b.get("ID") == "d")
     assert d.get("VPOS") == "600" and d.get("WIDTH") == "500"
+
+
+def test_tei_attend_la_mise_en_page():
+    # 2026-12-10 : la mise en page est une étape « à vous » entre la relecture de l'OCR et la TEI
+    import batch
+    assert batch.PAGE_HUMAN in batch.NEEDS["tei"] and batch.HUMAN in batch.NEEDS["tei"]
