@@ -222,6 +222,12 @@ def appliquer(tree, op: dict) -> bool:
         b.getparent().remove(b)
         a.addprevious(b)
         return True
+    if o == "supprimer":  # zone et ses lignes retirées de la page (bruit, zone vide, doublon de l'OCR)
+        b = B.get(op["bloc"])
+        if b is None:
+            return False
+        b.getparent().remove(b)
+        return True
     raise ValueError(f"opération inconnue : {o}")
 
 

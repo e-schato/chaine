@@ -157,3 +157,15 @@ def test_liste_dans_l_ordre_de_la_tei(tmp_path):
 <TextBlock ID="haut" TAGREFS="BT2" HPOS="400" VPOS="500" WIDTH="1200" HEIGHT="300"><TextLine ID="l2" HPOS="400" VPOS="500" WIDTH="1200" HEIGHT="60"><String CONTENT="TITRE"/></TextLine></TextBlock>
 </PrintSpace></Page></Layout></alto>"""
     assert mise_en_page.ordre_lecture(etree.ElementTree(etree.fromstring(xml))) == ["haut", "bas"]
+
+
+def test_supprimer_une_zone():
+    # 2026-12-10 : « Supprimer » sur chaque zone (zones vides, bruit de l'OCR) ; rejouable et annulable
+    import mise_en_page as M
+    from lxml import etree
+    A = "http://www.loc.gov/standards/alto/ns-v4#"
+    t = etree.ElementTree(etree.fromstring(f"""<alto xmlns="{A}"><Tags><OtherTag ID="BT1" LABEL="MainZone-P"/></Tags><Layout><Page><PrintSpace>
+<TextBlock ID="a" TAGREFS="BT1"><TextLine ID="l1"><String CONTENT="x"/></TextLine></TextBlock><TextBlock ID="b" TAGREFS="BT1"/></PrintSpace></Page></Layout></alto>"""))
+    assert M.appliquer(t, {"op": "supprimer", "bloc": "b"})
+    assert not M.appliquer(t, {"op": "supprimer", "bloc": "b"})  # déjà fait : rien
+    assert [b.get("ID") for b in t.iter(f"{{{A}}}TextBlock")] == ["a"]

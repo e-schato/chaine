@@ -79,6 +79,7 @@ function dessiner(){
       <select data-act="etiquette" title="Étiquette de la zone">${b.label?"":`<option selected disabled>— hors zone —</option>`}${opts(b.label)}</select>
       ${P.blocs.length>1?`<select data-act="fusionner" title="Mettre toutes les lignes de cette zone dans une autre zone"><option value="">Fusionner dans…</option>${P.blocs.map((x,k)=>x.id==b.id?"":`<option value="${x.id}"${prev&&x.id==prev.id?" selected":""}>${k+1}. ${esc(court(x.label))} — ${esc((x.lignes[0]||{}).texte||"").slice(0,25)}</option>`).join("")}</select>
       <button data-act="fusionner-ok" title="Fusionner avec la zone choisie">Fusionner</button>`:""}
+      <button data-act="supprimer" title="Retirer cette zone et ses lignes de la page (annulable)">Supprimer</button>
       ${b.ignoree?`<span class="ign" title="Zone sans texte : la TEI ne la lit pas">zone vide, ignorée</span>`:""}
      </header>`;
     b.lignes.forEach((l,j)=>{
@@ -92,6 +93,9 @@ function dessiner(){
   $("zones").querySelectorAll(".zone").forEach(sec=>{const b=sec.dataset.b,i=P.blocs.findIndex(x=>x.id==b);
     sec.onmouseenter=()=>marquer(b);sec.onmouseleave=()=>marquer(SEL);
     sec.querySelector("[data-act=etiquette]").onchange=e=>op({op:"etiquette",bloc:b,label:e.target.value});
+    sec.querySelector("[data-act=supprimer]").onclick=()=>{const bl=P.blocs[i],n=bl.lignes.filter(l=>l.texte).length;
+     if(n&&!confirm(`Supprimer cette zone et son texte (${n} ligne${n>1?"s":""}) ? Le texte disparaîtra de la transcription.\n\nPour un tampon, une cote ou une note qu'il faut seulement ne pas afficher, choisissez plutôt une étiquette (StampZone, DigitizationArtefactZone…).`))return;
+     op({op:"supprimer",bloc:b})};
     const f=sec.querySelector("[data-act=fusionner-ok]");if(f)f.onclick=()=>{const d=sec.querySelector("[data-act=fusionner]").value;
      if(d)op({op:"fusionner",bloc:b,dans:d})};
     sec.querySelectorAll(".ligne").forEach(d=>{const l=d.dataset.l;
