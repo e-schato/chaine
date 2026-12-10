@@ -293,3 +293,15 @@ def test_page_de_titre_normalisee_ligne_par_ligne():
     titre = [orig_text(s) for s in root.find(f".//{{{tei}}}ab").iter(T("seg"))]
     assert titre == ["DECLARATION DV ROY", "A PARIS,", "M. D. LXIIII."]
     assert [orig_text(s) for s in root.find(f".//{{{tei}}}p").iter(T("seg"))] == ["Le Roy veut.", "Et ordonne."]
+
+
+def test_images_des_lignes_lues_dans_un_autre_ordre():
+    # 2026-12-10, Complaincte : l'ordre de lecture (colonnes corrigées) n'est plus celui des lignes de l'ALTO ;
+    # la moitié des segments n'avait plus d'image de ligne
+    from transcription import segment_lines
+    doc = "ordre_change"
+    pieds = [f"Vers numero {i} du bas de la page." for i in range(70)]
+    _livre(doc, pieds + ["PAIX EN TETE DE PAGE."],
+           "<head><lb/>PAIX EN TETE DE PAGE.</head><p>" + "".join(f"<lb/>{v}" for v in pieds) + "</p>")
+    lignes = segment_lines(doc)
+    assert all(lignes.values()), [k for k, v in lignes.items() if not v]

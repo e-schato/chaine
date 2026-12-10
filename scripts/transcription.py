@@ -97,6 +97,10 @@ def segment_lines(doc_id: str) -> dict[str, list[dict]]:
                            default=None)
                 if best is not None and difflib.SequenceMatcher(None, f, norm[best], autojunk=False).ratio() >= 0.8:
                     hit = best
+            if hit is None and len(f) > 3:
+                # ordre de lecture différent de l'ordre des lignes dans l'ALTO (colonnes, signatures, zones
+                # déplacées) : le morceau est cherché dans tout le livre
+                hit = next((i for i in range(len(lines)) if f in norm[i] or (len(norm[i]) > 3 and norm[i] in f)), None)
             if hit is None:
                 continue
             cur = hit  # la phrase suivante peut commencer sur la même ligne
