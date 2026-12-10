@@ -204,3 +204,25 @@ def test_passage_deplace_depuis_la_publication():
     assert autres == []
     dep, autres = comparer(mots(["Il ſtaua qui vn gran"]), mots(["Si ſtaua qui vn gran"]))  # correction d'OCR
     assert dep == [] and autres == ["« Il » → « Si »"]
+
+
+def test_passe_claude_seg_id_en_double(tmp_path, monkeypatch):
+    # 2026-12-10, ordonnanceduroyp00fran_0 : texte redécoupé, s21 désignait « SCAVOIR FAISONS… » et « SI DONNONS… » ;
+    # la proposition pour l'un serait allée à l'autre. La colonne origine départage.
+    import claude_norm
+    segs = [{"seg_id": "x_s21", "orig": "SCAVOIR FAISONS", "actuel": "SCAVOIR FAISONS"},
+            {"seg_id": "x_s21", "orig": "SI DONNONS", "actuel": "SI DONNONS"}]
+    monkeypatch.setattr(claude_norm, "current_text", lambda d: segs)
+    monkeypatch.setattr(claude_norm, "OUTPUT", tmp_path)
+    monkeypatch.setattr(claude_norm, "set_request", lambda d, on: None)
+    import decide_norm
+    monkeypatch.setattr(decide_norm, "write_etat", lambda *a, **k: None)
+    n = tmp_path / "x" / "norm"
+    n.mkdir(parents=True)
+    (n / "claude_propositions.tsv").write_text("seg_id\torigine\tproposition\tremarque\nx_s21\tSCAVOIR FAISONS\tSAVOIR FAISONS\t\n"
+                                               "x_s21\t\tSI DONNONS !\t\n", encoding="utf-8")
+    nb, problemes = claude_norm.import_("x")
+    assert nb == 1 and problemes == ["x_s21 : segment ambigu (ajouter la colonne origine)"]
+    import json
+    r = json.loads((n / "claude.jsonl").read_text(encoding="utf-8"))
+    assert r["orig"] == "SCAVOIR FAISONS" and r["proposal"] == "SAVOIR FAISONS"

@@ -4,7 +4,8 @@
    M2M100 corrigé par vos décisions). On demande alors à Claude, dans une session Claude Code :
    « fais une passe de normalisation sur <id> ».
 2. Claude relit ce fichier et écrit ses propositions dans output/<id>/norm/claude_propositions.tsv
-   (seg_id, proposition, remarque), seulement pour les segments qu'il changerait.
+   (seg_id, origine, proposition, remarque), seulement pour les segments qu'il changerait. La colonne
+   origine (texte d'origine recopié de pour_claude.tsv) départage deux segments au même seg_id.
 3. import : vérifie ces propositions et les range dans output/<id>/norm/claude.jsonl.
 4. Vous les tranchez dans l'interface habituelle, ouverte par le tableau de bord (« Passe Claude ») ou par
    .venv/bin/python scripts/decide_norm.py --id <id> --passe claude
@@ -85,15 +86,21 @@ def export(doc_id: str) -> Path:
 
 def import_(doc_id: str) -> tuple[int, list[str]]:
     norm = OUTPUT / doc_id / "norm"
-    segs = {s["seg_id"]: s for s in current_text(doc_id)}
+    # un même seg_id peut désigner deux phrases (texte redécoupé depuis la relecture de Qwen) : la colonne
+    # « origine », si elle est là, départage ; sinon une proposition ambiguë est refusée
+    segs: dict[str, list[dict]] = {}
+    for s in current_text(doc_id):
+        segs.setdefault(s["seg_id"], []).append(s)
     out, problems = [], []
     with (norm / "claude_propositions.tsv").open(encoding="utf-8") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
             sid, prop = (row.get("seg_id") or "").strip(), " ".join((row.get("proposition") or "").split())
-            if sid not in segs:
-                problems.append(f"{sid} : segment inconnu")
+            orig = " ".join((row.get("origine") or "").split())
+            cands = [s for s in segs.get(sid, []) if not orig or " ".join(s["orig"].split()) == orig]
+            if len(cands) != 1:
+                problems.append(f"{sid} : segment {'inconnu' if not cands else 'ambigu (ajouter la colonne origine)'}")
                 continue
-            s = segs[sid]
+            s = cands[0]
             if not prop or prop == s["actuel"]:
                 continue
             out.append({"seg_id": sid, "orig": s["orig"], "base": s["actuel"], "proposal": prop,
