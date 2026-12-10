@@ -43,6 +43,22 @@ def pages(root) -> list[int]:
     return out
 
 
+def textes_decides(segments: list[str], decisions: dict) -> list[str]:
+    """Suites de segments consécutifs qui ont tous une décision humaine, recollées : une ancienne phrase
+    contenue dans l'une d'elles n'est pas perdue (ses morceaux ont chacun leur décision)."""
+    out, cur = [], []
+    for s in segments:
+        d = decisions.get(s)
+        if d and not d["decision"].startswith("auto"):
+            cur.append(s)
+        elif cur:
+            out.append(" ".join(cur))
+            cur = []
+    if cur:
+        out.append(" ".join(cur))
+    return out
+
+
 def controler(doc_id: str) -> list[str]:
     d = OUTPUT / doc_id
     files = sorted((d / "escriptorium").glob(f"{doc_id}_page_*.xml"))
@@ -58,10 +74,14 @@ def controler(doc_id: str) -> list[str]:
     new = {s.get(XID): orig_text(s) for s in root.iter(T("seg"))}
     ancien = {s.get(XID): orig_text(s) for s in old.iter(T("seg"))}
     par_texte = {v: k for k, v in ancien.items()}
+    decisions = last_decisions(d / "norm" / "decisions.jsonl")
+    couvert = textes_decides(list(new.values()), decisions)
     perdues = []
-    for key, dec in last_decisions(d / "norm" / "decisions.jsonl").items():
+    for key, dec in decisions.items():
         if dec["decision"].startswith("auto") or key in new.values() or key not in par_texte:
             continue
+        if any(key in c for c in couvert):
+            continue  # phrase redécoupée (passage mis en vers…) dont chaque morceau a sa décision
         proche = new.get(par_texte[key])
         if proche and difflib.SequenceMatcher(None, key, proche, autojunk=False).ratio() >= 0.9:
             continue  # rattachée à la prochaine TEI (apply_norm.rattacher)

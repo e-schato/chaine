@@ -159,3 +159,16 @@ def test_identifiant_hors_ustc():
     from publier import prochain_hors_ustc
     assert prochain_hors_ustc(["ustc-3853"]) == "eschato-0001"
     assert prochain_hors_ustc(["ustc-3853", "eschato-0009", "eschato-0012"]) == "eschato-0013"
+
+
+# ---------------------------------------------------------------- contrôle du corpus
+
+def test_phrase_redecoupee_en_vers_couverte():
+    # 2026-12-10, Mélusine : passage reclassé en vers, la décision de la phrase reportée vers par vers
+    from controle_corpus import textes_decides
+    dec = {"Apres que Raymondin": {"decision": "edit"}, "De Geoffroy": {"decision": "edit"},
+           "Autre vers": {"decision": "auto_accept"}}
+    couvert = textes_decides(["Apres que Raymondin", "De Geoffroy", "Autre vers"], dec)
+    assert couvert == ["Apres que Raymondin De Geoffroy"]
+    assert any("Apres que Raymondin De Geoffroy" in c for c in couvert)
+    assert not any("De Geoffroy Autre vers" in c for c in couvert)
