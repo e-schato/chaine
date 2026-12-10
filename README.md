@@ -15,7 +15,7 @@ Les données de travail (livres en cours, décisions de relecture, Excel, journa
 Ce dépôt (`chaine/`) ne contient que le code et la méthode. Il vit dans un dossier de projet à côté des autres dépôts et d'un dossier de travail jamais publié :
 
 ```text
-e-scato/             dossier du projet (son nom importe peu)
+e-schato/             dossier du projet (son nom importe peu)
 ├── chaine/          ce dépôt : scripts, tableau de bord, .venv
 ├── corpus-libelles/ dépôt du corpus : TEI publiées et catalogue
 ├── site/            dépôt du site (GitHub Pages) : TEI → HTML, pour tous les corpus
@@ -65,7 +65,7 @@ Tous les chemins sont définis dans `scripts/chemins.py`. Les variables `CHAINE_
 ## Installation
 
 ```bash
-git clone --recurse-submodules https://github.com/e-scato/chaine.git   # LADAS2TEI vient avec (sous-module)
+git clone --recurse-submodules https://github.com/e-schato/chaine.git   # LADAS2TEI vient avec (sous-module)
 cd chaine
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -r requirements.txt
@@ -94,7 +94,7 @@ Dessous, le **Corpus** : recherche, filtres et tableau de toutes les notices (la
 
 **Traiter** fait tout ce qui reste pour un livre (téléchargement, OCR, lettrines, Qwen ; TEI et normalisation si le livre est tranché) ; **Refaire la TEI**, **Envoyer sur OneDrive** et **Journal** sont dans la fiche.
 
-**Publier** (fiche du livre, une fois l'OCR tranché) : copie la TEI nettoyée dans le dépôt du corpus (`../corpus-libelles/tei/`) et refait `catalogue.csv` (`scripts/publier.py`). Ça ne prend qu'un instant, sans passer par la file d'attente. Le tableau de bord reste l'outil de travail ; le site e-scato (dépôt `site/`) ne fait que lire le corpus publié.
+**Publier** (fiche du livre, une fois l'OCR tranché) : copie la TEI nettoyée dans le dépôt du corpus (`../corpus-libelles/tei/`) et refait `catalogue.csv` (`scripts/publier.py`). Ça ne prend qu'un instant, sans passer par la file d'attente. Le tableau de bord reste l'outil de travail ; le site e-schato (dépôt `site/`) ne fait que lire le corpus publié.
 - **Nettoyage** : la TEI publiée perd la note et le lien de secours de l'Excel, ainsi que la mention « document de travail ». Elle reçoit le nom du projet, la licence CC BY 4.0, un identifiant public, l'identifiant de la numérisation (`<idno type="scan">`) et une ligne dans `revisionDesc`. Le texte est inchangé.
 - **Identifiant public** : `ustc-<n°>` si le livre a une notice USTC. Sans n° dans l'Excel, le bouton demande de le chercher sur ustc.ac.uk : le n° saisi est noté dans `data/ustc_ajoutes.tsv`. Si le livre est absent de l'USTC, il reçoit `escato-<NNNN>`, après confirmation. **Un identifiant publié ne change plus** : « Republier » garde le même.
 - **Avertissements** : le bouton prévient si des propositions de Claude ou la normalisation restent à trancher.
@@ -143,7 +143,7 @@ Options de `batch.py` : `--steps`, `--ids a,b`, `--source IA|BSB`, `--ordre page
 
 ## Sauvegarde
 
-Le tableau de bord sauvegarde chaque jour ce qui est irremplaçable vers OneDrive (`scripts/sauvegarder.py`), dans `<OneDrive>/github/e-scato_sauvegarde/`. Le dossier OneDrive se règle avec la variable `CHAINE_ONEDRIVE`, comme pour `archive_onedrive.sh`.
+Le tableau de bord sauvegarde chaque jour ce qui est irremplaçable vers OneDrive (`scripts/sauvegarder.py`), dans `<OneDrive>/github/e-schato_sauvegarde/`. Le dossier OneDrive se règle avec la variable `CHAINE_ONEDRIVE`, comme pour `archive_onedrive.sh`.
 - `miroir/` : copie à jour où rien n'est jamais effacé. Elle contient les décisions de relecture, les propositions de Qwen et de Claude, les ALTO corrigés, les TEI, la mémoire, les listes de travail, les Excel, les documents, les essais, les données d'entraînement (images de lignes comprises) et le code de la chaîne et du site. Environ 150 Mo ; ensuite, seuls les fichiers modifiés sont recopiés.
 - `instantanes/AAAA-MM-JJ.tar.gz` : une archive par jour du travail humain et du code, sans images (environ 0,5 Mo). Les 30 dernières sont gardées, pour revenir en arrière si un fichier est abîmé.
 

@@ -4,7 +4,7 @@ Le dépôt de la chaîne (ce dossier chaine/) ne contient que le code et la mét
 travail, jamais publiées, sont dans un dossier voisin travail/ ; les données d'entraînement dans
 entrainement/ (dataset Hugging Face) :
 
-    e-scato/             dossier du projet (son nom importe peu)
+    e-schato/             dossier du projet (son nom importe peu)
     ├── chaine/          dépôt « chaîne » (scripts, méthode, .venv)
     ├── corpus-libelles/ dépôt du corpus (TEI publiées)
     ├── site/            dépôt du site
@@ -35,5 +35,5 @@ EXCEL = TRAVAIL / "excel" / "USTC_libelli_link_accessibili_29nov.xlsx"  # catalo
 # OneDrive : livres archivés (archive_onedrive.sh) et sauvegarde quotidienne (sauvegarder.py)
 ONEDRIVE = Path(os.environ.get("CHAINE_ONEDRIVE",
                                Path.home() / "Library" / "CloudStorage" / "OneDrive-UniversitédeGenève" / "github"))
-SAUVEGARDE = ONEDRIVE / "e-scato_sauvegarde"
+SAUVEGARDE = ONEDRIVE / "e-schato_sauvegarde"
 PY = str(ROOT / ".venv" / "bin" / "python")  # interpréteur de la chaîne (chaîne de caractères, pour subprocess)

@@ -641,7 +641,7 @@ def journal(doc_id: str) -> str:
 
 
 # --------------------------------------------------------------------------- page
-PAGE = r"""<!doctype html><html lang="fr"><meta charset="utf-8"><title>e-scato — tableau de bord</title>
+PAGE = r"""<!doctype html><html lang="fr"><meta charset="utf-8"><title>e-schato — tableau de bord</title>
 <style>
 body{font:14px/1.4 system-ui,sans-serif;margin:0;color:#222;background:#fafafa}
 header{position:sticky;top:0;background:#fff;border-bottom:1px solid #ddd;padding:.5em 1em;z-index:3}
@@ -702,7 +702,7 @@ td.t a{color:inherit;text-decoration:none}td.t a:hover{text-decoration:underline
 button.main:disabled{background:#ccc;border-color:#ccc;color:#fff;cursor:not-allowed}
 </style>
 <header id="hd">
- <div class="row"><h1>e-scato — tableau de bord</h1>
+ <div class="row"><h1>e-schato — tableau de bord</h1>
   <span id="disk" class="pill"></span><span id="net" class="pill"></span><span id="sauv" class="pill" style="cursor:pointer" onclick="sauver()"></span><span id="counts" class="id"></span>
   <span id="msg"></span><span id="clock" class="id"></span></div>
 </header>

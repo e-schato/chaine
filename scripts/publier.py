@@ -35,7 +35,7 @@ from chemins import BASE, CORPUS_LIBELLES, DATA, OUTPUT
 TEI_NS = "http://www.tei-c.org/ns/1.0"
 NS = {"t": TEI_NS}
 XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
-PROJET = "e-scato"
+PROJET = "e-schato"
 LICENCE = ("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/")  # décidé le 2026-12-09
 USTC_AJOUTES = DATA / "ustc_ajoutes.tsv"  # n° USTC trouvés à la main (doc_id, ustc, date) ; non publié
 OCR_RELU = ("OCR relu : les lignes dont Qwen3.5-9B proposait de corriger la lecture ont été tranchées "
@@ -87,7 +87,7 @@ def entete(path: Path, complet: bool = False) -> dict:
     ref = bibl.find("t:ref", NS) if bibl is not None else None
     pub = header.find("t:fileDesc/t:publicationStmt/t:date", NS)
     info = {
-        "identifiant": get("t:fileDesc/t:publicationStmt/t:idno[@type='e-scato']") or path.stem,
+        "identifiant": get("t:fileDesc/t:publicationStmt/t:idno[@type='e-schato']") or path.stem,
         "titre": get(".//t:sourceDesc/t:bibl/t:title"),
         "annee": (date.get("when") or texte(date)) if date is not None else "",
         "ustc": get(".//t:sourceDesc/t:bibl/t:idno[@type='USTC']"),
@@ -199,7 +199,7 @@ def nettoyer(root, doc_id: str, ident: str, ustc: int | None, historique: list) 
         ps.remove(c)
     ps.text = None
     sub(ps, "publisher", PROJET)
-    sub(ps, "idno", ident, type="e-scato")
+    sub(ps, "idno", ident, type="e-schato")
     sub(ps, "date", today, when=today)
     av = sub(ps, "availability", status="free")
     sub(av, "licence", f"Creative Commons Attribution 4.0 International ({LICENCE[0]})", target=LICENCE[1])

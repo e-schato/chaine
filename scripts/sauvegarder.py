@@ -4,7 +4,7 @@
     .venv/bin/python scripts/sauvegarder.py --forcer   # maintenant
     .venv/bin/python scripts/sauvegarder.py --etat     # dernière sauvegarde
 
-Deux copies dans <OneDrive>/e-scato_sauvegarde/ (variable CHAINE_ONEDRIVE pour changer de dossier) :
+Deux copies dans <OneDrive>/e-schato_sauvegarde/ (variable CHAINE_ONEDRIVE pour changer de dossier) :
   miroir/       copie à jour, où seuls les fichiers modifiés sont recopiés et où rien n'est jamais effacé :
                 décisions de relecture, propositions de Qwen et de Claude, ALTO corrigés, TEI, mémoire, listes
                 de travail, Excel, documents, essais, données d'entraînement (images de lignes comprises), code

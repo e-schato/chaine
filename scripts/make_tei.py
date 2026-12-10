@@ -101,7 +101,7 @@ def build_header(row: dict, doc_id: str, encoder: str | None) -> ET._Element:
     sub(rs, "name", encoder or "Chaîne automatique D-FINE / kraken / LADAS2TEI", xml_id="resp1")
 
     ps = sub(fd, "publicationStmt")
-    sub(ps, "p", "Document de travail non publié — projet e-scato.")
+    sub(ps, "p", "Document de travail non publié — projet e-schato.")
     sub(ps, "date", str(datetime.date.today()), when=str(datetime.date.today()))
     sub(ps, "idno", doc_id, type="local")
 

@@ -34,7 +34,7 @@ def declare_resp(root):
     resp_stmt = etree.SubElement(title_stmt, T("respStmt"), {xml_id: RESP_ID})
     etree.SubElement(resp_stmt, T("resp")).text = (
         "Relecture humaine de la normalisation, sur propositions de Qwen3.5-9B (interface decide_norm.py)")
-    etree.SubElement(resp_stmt, T("name")).text = "e-scato"
+    etree.SubElement(resp_stmt, T("name")).text = "e-schato"
 
 
 def rattacher(old_root, new_root, doc_id: str) -> int:
