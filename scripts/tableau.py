@@ -549,8 +549,16 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
         fait = batch.load_state(doc_id).get("fait", {})
         if batch.HUMAN not in fait:
             return {"message": f"{doc_id} : mise en page notée terminée ; la TEI attend la fin de la relecture de l'OCR."}
-        if "tei" in fait:  # livre déjà normalisé : seulement si des zones ont changé (bouton « Refaire la TEI »)
+        if "tei" in fait and batch.NORM_HUMAN in fait:  # normalisation déjà relue : « Refaire la TEI » au besoin
             return {"message": f"{doc_id} : mise en page notée terminée."}
+        if "tei" in fait:  # TEI faite, normalisation pas encore relue : TEI refaite si des zones ont changé,
+            # Qwen ne relit que les segments changés, vos décisions déjà prises sont reportées (apply_norm.reporter)
+            st = batch.load_state(doc_id)
+            if transcription.FLAG not in st:
+                return {"message": f"{doc_id} : mise en page notée terminée (aucune zone changée, TEI inchangée)."}
+            batch.unmark(doc_id, ["tei", "qwen_norm"])
+            transcription.clear_flag(doc_id)
+            return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI et normalisation (mise en page corrigée)")}
         return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI et normalisation")}
     if action == "tei_transcription":  # transcription corrigée depuis la normalisation : TEI seule
         batch.unmark(doc_id, ["tei"])
@@ -850,7 +858,7 @@ function pile(){const L=[];
   if(f.qwen&&!f.tranche){const e=b.ocr_etat;L.push({id,k:"ocr",lab:"Relecture OCR",a:"decide_ocr",fait:e?e.par_vous:null,tot:e?e.a_vous:null,
    note:b.en_cours.includes("qwen")?"Qwen relit encore ce livre":""})}
   if(f.tranche&&!f.mise_en_page)L.push({id,k:"page",lab:"Mise en page",a:"decide_page",fait:null,tot:null,note:""});
-  if(npend(b)){const e=b.norm_etat||{};L.push({id,k:"norm",lab:f.tranche_norm?"Normalisation (nouveau)":"Normalisation",a:"decide_norm",
+  if(npend(b)&&!(f.tranche&&!f.mise_en_page)){const e=b.norm_etat||{};L.push({id,k:"norm",lab:f.tranche_norm?"Normalisation (nouveau)":"Normalisation",a:"decide_norm",
    fait:e.a_vous!==undefined?e.par_vous:null,tot:e.a_vous!==undefined?e.a_vous:null,note:""})}
   const e=b.norm_etat||{};if(e.claude>0)L.push({id,k:"claude",lab:"Propositions Claude",a:"decide_claude",fait:e.claude_total-e.claude,tot:e.claude_total,note:""})}
  const started=x=>x.fait>0?0:1;
