@@ -75,6 +75,106 @@ def rattacher(old_root, new_root, doc_id: str) -> int:
     return len(mapping)
 
 
+# --------------------------------------------------------------------------- report sur un nouveau découpage
+
+def _jetons(textes: list[str]) -> tuple[list[str], list[int]]:
+    """Mots d'une suite de segments, césures de fin de ligne recollées (« proſpe¬ » + « rer »), et pour
+    chaque mot l'indice du segment où il commence."""
+    mots, segs = [], []
+    coupe = False
+    for i, t in enumerate(textes):
+        for w in t.split():
+            if coupe:
+                mots[-1] += w.rstrip("¬")
+            else:
+                mots.append(w.rstrip("¬"))
+                segs.append(i)
+            coupe = w.endswith("¬")
+    return mots, segs
+
+
+def _plier(w: str) -> str:
+    import unicodedata
+    w = w.lower().replace("ſ", "s").replace("v", "u").replace("j", "i")
+    return "".join(c for c in unicodedata.normalize("NFD", w) if not unicodedata.combining(c))
+
+
+def _correspondance(orig: list[str], norm: list[str]) -> list[int]:
+    """Pour chaque mot d'origine, indice du mot normalisé où il commence (len(orig) + 1 bornes)."""
+    sm = difflib.SequenceMatcher(None, [_plier(w) for w in orig], [_plier(w) for w in norm], autojunk=False)
+    m = [0] * (len(orig) + 1)
+    for _, i1, i2, j1, j2 in sm.get_opcodes():
+        for a in range(i1, i2):
+            m[a] = j1 + round((a - i1) * (j2 - j1) / max(1, i2 - i1))
+    m[len(orig)] = len(norm)
+    return m
+
+
+def reporter(old_root, new_root, doc_id: str) -> int:
+    """Un passage redécoupé (vers devenus prose, prose devenue vers, zone recollée à la page précédente…)
+    change les segments, donc les clés des décisions de normalisation. Pour chaque nouveau segment sans
+    décision humaine dont tous les mots se retrouvent, dans le même ordre, dans d'anciens segments tous
+    tranchés par vous, la normalisation est recomposée à partir de vos textes (mot à mot) et inscrite comme
+    décision (src « report »). Renvoie le nombre de décisions écrites."""
+    path = OUTPUT / doc_id / "norm" / "decisions.jsonl"
+    if not path.exists():
+        return 0
+    decisions = last_decisions(path)
+    humain = {k: d for k, d in decisions.items() if not d["decision"].startswith("auto")}
+    xid = "{http://www.w3.org/XML/1998/namespace}id"
+    old = [orig_text(s) for s in old_root.iter(T("seg"))]
+    new = [(s.get(xid), orig_text(s)) for s in new_root.iter(T("seg"))]
+    if not humain or not any(t not in humain for _, t in new):
+        return 0
+    om, oseg = _jetons(old)
+    nm, nseg = _jetons([t for _, t in new])
+    # suites d'anciens segments tous tranchés : mots d'origine -> mots de votre texte
+    norm_de: dict[int, tuple[int, int, list[str], list[int]]] = {}  # mot ancien -> (début, fin, texte, bornes)
+    i = 0
+    while i < len(old):
+        if old[i] not in humain:
+            i += 1
+            continue
+        j = i
+        while j < len(old) and old[j] in humain:
+            j += 1
+        debut = oseg.index(i) if i in oseg else None
+        fin = oseg.index(j) if j in oseg else len(om)
+        if debut is not None:
+            nt, _ = _jetons([humain[o]["text"] for o in old[i:j]])
+            bornes = _correspondance(om[debut:fin], nt)
+            for k in range(debut, fin):
+                norm_de[k] = (debut, fin, nt, bornes)
+        i = j
+    sm = difflib.SequenceMatcher(None, om, nm, autojunk=False)
+    vers_ancien = {}
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            for d in range(j2 - j1):
+                vers_ancien[j1 + d] = i1 + d
+    lignes = []
+    for s, (sid, txt) in enumerate(new):
+        if txt in humain or s not in nseg:
+            continue
+        a = nseg.index(s)
+        b = nseg.index(s + 1) if s + 1 in nseg else len(nm)
+        anc = [vers_ancien.get(k) for k in range(a, b)]
+        if None in anc or anc != list(range(anc[0], anc[0] + len(anc))) or anc[0] not in norm_de:
+            continue
+        debut, fin, nt, bornes = norm_de[anc[0]]
+        if anc[-1] >= fin:
+            continue  # le segment déborde sur un passage que vous n'avez pas tranché
+        texte = " ".join(nt[bornes[anc[0] - debut]:bornes[anc[-1] + 1 - debut]])
+        if texte:
+            lignes.append({"key": txt, "seg_id": sid, "decision": "edit", "base": texte, "text": texte, "pairs": [],
+                           "passe": "qwen", "src": "report",
+                           "note": "passage redécoupé : normalisation recomposée à partir de vos décisions"})
+    if lignes:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in lignes)
+    return len(lignes)
+
+
 def apply_decisions(root, doc_id: str) -> Counter:
     decisions = last_decisions(OUTPUT / doc_id / "norm" / "decisions.jsonl")
     stats = Counter()

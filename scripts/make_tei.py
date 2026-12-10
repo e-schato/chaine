@@ -203,9 +203,11 @@ def main():
     print(f"{n_segs} segments")
     if args.norm != "none":
         # décisions déjà prises dans decide_norm.py : reportées à chaque régénération
-        from apply_norm import apply_decisions, rattacher
+        from apply_norm import apply_decisions, rattacher, reporter
         if out.exists() and (n := rattacher(ET.parse(str(out)).getroot(), root, args.id)):
             print(f"décisions de normalisation rattachées au texte corrigé : {n} segment(s)")
+        if out.exists() and (n := reporter(ET.parse(str(out)).getroot(), root, args.id)):
+            print(f"décisions de normalisation reportées sur le nouveau découpage : {n} segment(s)")
         if stats := apply_decisions(root, args.id):
             print(f"décisions de normalisation reportées : {dict(stats)}")
 
