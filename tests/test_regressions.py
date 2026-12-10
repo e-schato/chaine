@@ -134,3 +134,19 @@ def test_fragments_sans_titre_courant():
                    '<lb/>auſſi en la ville.</p>')
     frs = _fragments(next(root.iter(T("seg"))))
     assert not any("LXXXVII" in f for f in frs)
+
+
+# ---------------------------------------------------------------- exemples d'entraînement OCR
+
+def test_ligne_incomplete_hors_des_exemples():
+    # 2026-12-10, Nouvelle de la venue p. 5 : ligne coupée par la numérisation, transcrite en partie
+    from decide import ecrire_exemples, TRAIN
+    doc = "exemples"
+    p = OUTPUT / doc / "qwen" / "decisions.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"line_id": "l1", "page": 1, "decision": "edit", "ocr": "x", "text": "beau frere commença",
+                             "exemple": False}) + "\n", encoding="utf-8")
+    (TRAIN / doc).mkdir(parents=True, exist_ok=True)
+    (TRAIN / doc / "l1.jpg").write_bytes(b"x")
+    assert ecrire_exemples(doc, p) == 0
+    assert not (TRAIN / doc / "l1.jpg").exists()

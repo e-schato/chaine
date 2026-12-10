@@ -68,8 +68,10 @@ def ecrire_exemples(doc_id: str, dec_path: Path, boxes: dict | None = None) -> i
     rows = []
     for line_id, d in last_decisions(dec_path).items():
         img = TRAIN / doc_id / f"{line_id}.jpg"
-        if d["decision"] == "delete":
-            img.unlink(missing_ok=True)  # ligne supprimée : rien à apprendre
+        if d["decision"] == "delete" or d.get("exemple") is False:
+            # ligne supprimée, ou transcription volontairement incomplète (ligne coupée par la numérisation) :
+            # rien à apprendre, l'exemple apprendrait à l'OCR à laisser tomber du texte
+            img.unlink(missing_ok=True)
             continue
         if d["decision"].startswith("auto") or not d.get("text"):
             continue
