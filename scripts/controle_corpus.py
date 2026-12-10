@@ -13,6 +13,12 @@ Pour chaque livre, la TEI est reconstruite en mémoire avec le code actuel (rien
   - mots recollés de travers (« Re ligion ») : césure suivie d'une espace dans le texte normalisé.
 Code de sortie 1 s'il y a un problème.
 
+Si le livre est publié (dépôt corpus-libelles), la TEI reconstruite est aussi comparée à la version
+publiée, car « Refaire la TEI » remplace la TEI de travail et ferait passer un changement inaperçu :
+  - problème : passage déplacé (ordre de lecture changé, ex. zone sans cadre lue en haut de page),
+    décision de normalisation de la version publiée qui ne s'appliquerait plus ;
+  - à vérifier : texte changé depuis la publication (corrections attendues, à republier).
+
 Sont aussi listés, « à vérifier » à l'œil (sans faire échouer le contrôle) : les vers en retrait au milieu
 d'un bloc de vers (MainZone-Lg), qui ouvrent sans doute une nouvelle strophe (2026-12-10, Mélusine)."""
 from __future__ import annotations
@@ -115,6 +121,33 @@ def strophes(files) -> list[str]:
     return out
 
 
+def mots(segments: list[str]) -> list[str]:
+    """Mots du texte, césures de fin de ligne recollées (« proſpe¬ rer » → « proſperer »)."""
+    return re.sub(r"[¬]\s*", "", " ".join(segments)).split()
+
+
+def comparer(avant: list[str], apres: list[str]) -> tuple[list[str], list[str]]:
+    """Mots de la version publiée / de la nouvelle : (passages déplacés, autres changements)."""
+    sm = difflib.SequenceMatcher(None, avant, apres, autojunk=False)
+    ops = [o for o in sm.get_opcodes() if o[0] != "equal"]
+    retires = [" ".join(avant[i1:i2]) for tag, i1, i2, _, _ in ops if tag in ("delete", "replace")]
+    ajoutes = [" ".join(apres[j1:j2]) for tag, _, _, j1, j2 in ops if tag in ("insert", "replace")]
+    deplaces = [r for r in retires if len(r.split()) >= 3 and any(r in a for a in ajoutes)]
+    autres = [f"« {' '.join(avant[i1:i2])[:50]} » → « {' '.join(apres[j1:j2])[:50]} »" for tag, i1, i2, j1, j2 in ops
+              if " ".join(avant[i1:i2]) not in deplaces and " ".join(apres[j1:j2]) not in deplaces]
+    return deplaces, autres
+
+
+def tei_publiee(doc_id: str):
+    import publier
+    ident = publier.registre().get(doc_id)
+    p = publier.tei_dir() / f"{ident}.xml" if ident else None
+    return etree.parse(str(p)).getroot() if p and p.exists() else None
+
+
+A_VERIFIER: dict[str, list[str]] = {}  # rempli par controler() : différences attendues avec la version publiée
+
+
 def controler(doc_id: str) -> list[str]:
     d = OUTPUT / doc_id
     files = sorted((d / "escriptorium").glob(f"{doc_id}_page_*.xml"))
@@ -130,6 +163,18 @@ def controler(doc_id: str) -> list[str]:
     new = {s.get(XID): orig_text(s) for s in root.iter(T("seg"))}
     ancien = {s.get(XID): orig_text(s) for s in old.iter(T("seg"))}
     par_texte = {v: k for k, v in ancien.items()}
+    pub = tei_publiee(doc_id)
+    deplaces = []
+    A_VERIFIER[doc_id] = []
+    if pub is not None:
+        publie = [(s.get(XID), orig_text(s)) for s in pub.iter(T("seg"))]
+        for k, v in publie:
+            par_texte.setdefault(v, k)  # décisions appliquées dans la version publiée
+        dep, autres = comparer(mots([v for _, v in publie]), mots(list(new.values())))
+        deplaces = [f"passage déplacé depuis la publication : « {x[:80]} »" for x in dep]
+        if autres:
+            A_VERIFIER[doc_id].append(f"texte changé depuis la publication ({len(autres)} endroit(s)) : "
+                                      + " ; ".join(autres[:3]))
     decisions = last_decisions(d / "norm" / "decisions.jsonl")
     couvert = textes_decides(list(new.values()), decisions)
     perdues = []
@@ -152,7 +197,7 @@ def controler(doc_id: str) -> list[str]:
             blocs.append(f"bloc non segmenté ({etree.QName(el).localname}) : {txt[:70]!r}")
 
     cesures = [f"césure mal recollée : {t[:90]!r}" for t in new.values() if re.search(r"\w[¬] \w", t)]
-    return pbs + perdues + blocs + cesures
+    return pbs + deplaces + perdues + blocs + cesures
 
 
 def main():
@@ -160,7 +205,7 @@ def main():
     total = verifier = 0
     for doc_id in livres:
         pbs = controler(doc_id)
-        avoir = strophes(sorted((OUTPUT / doc_id / "escriptorium").glob(f"{doc_id}_page_*.xml")))
+        avoir = A_VERIFIER.get(doc_id, []) + strophes(sorted((OUTPUT / doc_id / "escriptorium").glob(f"{doc_id}_page_*.xml")))
         total += len(pbs)
         verifier += len(avoir)
         etat = "ok" if not pbs else f"{len(pbs)} problème(s)"
@@ -171,7 +216,7 @@ def main():
             print("     à vérifier :", p)
     print("aucun problème" if not total else f"{total} problème(s)")
     if verifier:
-        print(f"{verifier} vers en retrait à vérifier à l'œil (nouvelle strophe ?)")
+        print(f"{verifier} point(s) à vérifier à l'œil (texte changé depuis la publication, nouvelle strophe ?)")
     sys.exit(1 if total else 0)
 
 

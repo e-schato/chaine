@@ -189,3 +189,18 @@ def test_ligne_a_cesure_couverte_par_la_phrase():
     # 2026-12-10, Brief discours p. 4 : vers → prose, « faire proſpe¬ » recollé en « proſperer »
     from controle_corpus import sans_cesure
     assert sans_cesure("auancer & faire proſpe¬") in sans_cesure("ils puiſſent auancer & faire proſperer les")
+
+
+def test_passage_deplace_depuis_la_publication():
+    # 2026-12-10, Montalte p. 3 : zone sans cadre lue en haut de page, « ſono paſſati… vita. » ne se recollait
+    # plus à la fin de la page 2 et passait plus loin ; la TEI de travail refaite ne permettait plus de le voir
+    from controle_corpus import comparer, mots
+    publie = mots(["Francia, & ſono paſſati con eterna laude à miglior vita.", "Ma perche S. S^tà deſidera in e¬ ſtremo"])
+    nouveau = mots(["Francia, &", "Ma perche S. S^tà deſidera in eſtremo ſono paſſati con eterna laude à miglior vita."])
+    dep, autres = comparer(publie, nouveau)
+    # deux passages qui échangent leur place : l'un ou l'autre est dit « déplacé »
+    assert len(dep) == 1 and dep[0] in ("ſono paſſati con eterna laude à miglior vita.",
+                                        "Ma perche S. S^tà deſidera in eſtremo")
+    assert autres == []
+    dep, autres = comparer(mots(["Il ſtaua qui vn gran"]), mots(["Si ſtaua qui vn gran"]))  # correction d'OCR
+    assert dep == [] and autres == ["« Il » → « Si »"]
