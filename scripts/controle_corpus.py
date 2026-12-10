@@ -46,6 +46,11 @@ def pages(root) -> list[int]:
     return out
 
 
+def sans_cesure(s: str) -> str:
+    """« proſpe¬ » / « proſperer » : la césure disparaît quand les lignes sont recollées."""
+    return re.sub(r"[¬\-]\s*", "", s).replace(" ", "")
+
+
 def textes_decides(segments: list[str], decisions: dict) -> list[str]:
     """Suites de segments consécutifs qui ont tous une décision humaine, recollées : une ancienne phrase
     contenue dans l'une d'elles n'est pas perdue (ses morceaux ont chacun leur décision)."""
@@ -131,7 +136,7 @@ def controler(doc_id: str) -> list[str]:
     for key, dec in decisions.items():
         if dec["decision"].startswith("auto") or key in new.values() or key not in par_texte:
             continue
-        if any(key in c for c in couvert):
+        if any(sans_cesure(key) in sans_cesure(c) for c in couvert):
             continue  # phrase redécoupée (passage mis en vers…) dont chaque morceau a sa décision
         proche = new.get(par_texte[key])
         if proche and difflib.SequenceMatcher(None, key, proche, autojunk=False).ratio() >= 0.9:

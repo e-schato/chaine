@@ -183,3 +183,9 @@ def test_vers_en_retrait_signales():
     assert retraits(lignes) == [3]          # « membre » : fin de vers reportée, minuscule
     assert retraits(lignes, [(190, 215)]) == []  # à côté d'une lettrine
     assert retraits([(130, 0, "Premier"), (90, 50, "Deux"), (91, 100, "Trois")]) == []  # première ligne
+
+
+def test_ligne_a_cesure_couverte_par_la_phrase():
+    # 2026-12-10, Brief discours p. 4 : vers → prose, « faire proſpe¬ » recollé en « proſperer »
+    from controle_corpus import sans_cesure
+    assert sans_cesure("auancer & faire proſpe¬") in sans_cesure("ils puiſſent auancer & faire proſperer les")
