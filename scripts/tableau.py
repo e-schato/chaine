@@ -847,17 +847,19 @@ function acts(r,b){if(!b)return"";const id=r.doc_id;const nx=nextAct(id,b);
  if(nx&&(nx[0]==="claude_livre"||nx[1]==="Claude demandé"))return actBtn(id,nx)+` <button class="sec" title="Publier sans passe Claude" onclick="publier('${esc(id)}')">Publier</button> <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`;
  const cl=b.fait.tranche&&S.ecartes[id]===undefined?` <button class="sec" title="Demander à Claude de relire ce livre (passe complète) ou un point précis" onclick="demanderClaude('${esc(id)}')">Claude</button>`:"";
  return actBtn(id,nx)+cl+` <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`}
-function rank(r){const b=S.livres[r.doc_id];if(!b)return[1,0,r.pages??1e9];
+function rank(r){const b=S.livres[r.doc_id];if(!b)return[1,3,0,r.pages??1e9];
  // avancement : nombre d'étapes faites (normalisation tranchée comprise), du plus avancé au moins avancé ; puis taille
  const n=[...COLS.map(c=>c[0]),"tranche_norm"].filter(k=>b.fait[k]).length;
- return [0,-n,r.pages??1e9]}
+ // livres finis (publiés, rien en attente) tout en haut, puis prêts à publier, puis le reste par avancement
+ const nx=nextAct(r.doc_id,b),groupe=fini(r.doc_id,b)?0:nx&&nx[0]==="publier"?1:2;
+ return [0,groupe,-n,r.pages??1e9]}
 function keep(r,b,q,f){if(q&&!(`${r.titre} ${r.doc_id} ${r.annee} ${r.ustc} ${r.source}`.toLowerCase().includes(q)))return false;
  const out=r.doc_id&&S.ecartes[r.doc_id]!==undefined;if(f==="ecartes")return out;if(out)return false;
  if(!f)return true;if(f==="none")return!b;if(!b)return false;
  return {ocr:b.fait.qwen&&!b.fait.tranche,norm:npend(b),run:b.en_cours.length||S.file.attente.some(j=>j.id===r.doc_id)||(S.file.courant||{}).id===r.doc_id,err:Object.keys(b.erreurs).length,
   noimg:!b.fait.images&&r.pages,claude:S.claude_demandes[r.doc_id]!==undefined||(b.norm_etat||{}).claude>0,done:b.fait.qwen_norm&&b.fait.tranche_norm}[f]}
 function render(){if(!S)return;const q=$("q").value.trim().toLowerCase(),f=$("f").value;
- const rows=R.filter(r=>keep(r,S.livres[r.doc_id],q,f)).sort((a,b)=>{if(key==="avance"){const x=rank(a),y=rank(b);return (x[0]-y[0]||x[1]-y[1]||x[2]-y[2])*(asc?1:-1)}
+ const rows=R.filter(r=>keep(r,S.livres[r.doc_id],q,f)).sort((a,b)=>{if(key==="avance"){const x=rank(a),y=rank(b);return (x[0]-y[0]||x[1]-y[1]||x[2]-y[2]||x[3]-y[3])*(asc?1:-1)}
   const x=a[key]??"",y=b[key]??"";return (x>y?1:x<y?-1:0)*(asc?1:-1)});
  $("n").textContent=rows.length+" notices";
  $("tb").innerHTML=rows.map(r=>{const b=S.livres[r.doc_id];return `<tr${fini(r.doc_id,b)?' class="fini" title="Publié, rien à faire"':''}><td>${r.ligne}</td>
