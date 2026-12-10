@@ -11,7 +11,10 @@ Pour chaque livre, la TEI est reconstruite en mémoire avec le code actuel (rien
     de même xml:id assez proche pour être rattaché) ;
   - paragraphes, titres ou vers non découpés en segments (donc ni normalisés ni affichés comme tels) ;
   - mots recollés de travers (« Re ligion ») : césure suivie d'une espace dans le texte normalisé.
-Code de sortie 1 s'il y a un problème."""
+Code de sortie 1 s'il y a un problème.
+
+Sont aussi listés, « à vérifier » à l'œil (sans faire échouer le contrôle) : les vers en retrait au milieu
+d'un bloc de vers (MainZone-Lg), qui ouvrent sans doute une nouvelle strophe (2026-12-10, Mélusine)."""
 from __future__ import annotations
 
 import difflib
@@ -59,6 +62,54 @@ def textes_decides(segments: list[str], decisions: dict) -> list[str]:
     return out
 
 
+ALTO = "{http://www.loc.gov/standards/alto/ns-v4#}"
+
+
+def retraits(lignes: list[tuple[float, float, str]], lettrines: list[tuple[float, float]] = ()) -> list[int]:
+    """Indices des vers en retrait dans un bloc de vers : (hpos, vpos, texte) par ligne, lettrines =
+    (haut, bas) des lettrines de la page. Le retrait est mesuré par rapport à la médiane du bloc, en
+    proportion de l'interligne (indépendant de la résolution de l'image). Ne sont pas retenus : la
+    première ligne (le bloc commence déjà là), une ligne qui commence par une minuscule (fin de vers
+    trop long reportée à la ligne, « membre »), une ligne à côté d'une lettrine."""
+    if len(lignes) < 3:
+        return []
+    hs = sorted(h for h, _, _ in lignes[1:])
+    marge = hs[len(hs) // 2]
+    vs = [v for _, v, _ in lignes]
+    ecarts = sorted(b - a for a, b in zip(vs, vs[1:]) if b > a)
+    interligne = ecarts[len(ecarts) // 2] if ecarts else 50
+    out = []
+    for i, (h, v, txt) in enumerate(lignes):
+        if i == 0 or h - marge < 0.35 * interligne:
+            continue
+        lettre = next((c for c in txt if c.isalpha()), "")
+        if not lettre or not lettre.isupper():
+            continue
+        if any(haut - 10 <= v <= bas + 10 for haut, bas in lettrines):
+            continue
+        out.append(i)
+    return out
+
+
+def strophes(files) -> list[str]:
+    out = []
+    for f in files:
+        t = etree.parse(str(f))
+        tags = {x.get("ID"): x.get("LABEL") for x in t.iter(f"{ALTO}OtherTag")}
+        blocs = list(t.iter(f"{ALTO}TextBlock"))
+        lettrines = [(float(b.get("VPOS") or 0), float(b.get("VPOS") or 0) + float(b.get("HEIGHT") or 0))
+                     for b in blocs if "DropCapital" in (tags.get(b.get("TAGREFS")) or "")]
+        page = int(re.search(r"_page_(\d+)", f.name).group(1))
+        for b in blocs:
+            if not (tags.get(b.get("TAGREFS")) or "").endswith("-Lg"):
+                continue
+            ls = [(float(l.get("HPOS") or 0), float(l.get("VPOS") or 0),
+                   " ".join(s.get("CONTENT") or "" for s in l.iter(f"{ALTO}String"))) for l in b.iter(f"{ALTO}TextLine")]
+            for i in retraits(ls, lettrines):
+                out.append(f"p. {page} : nouvelle strophe ? {ls[i][2][:60]!r}")
+    return out
+
+
 def controler(doc_id: str) -> list[str]:
     d = OUTPUT / doc_id
     files = sorted((d / "escriptorium").glob(f"{doc_id}_page_*.xml"))
@@ -101,14 +152,21 @@ def controler(doc_id: str) -> list[str]:
 
 def main():
     livres = sys.argv[1:] or sorted(p.parent.name for p in OUTPUT.glob("*/*.tei.xml"))
-    total = 0
+    total = verifier = 0
     for doc_id in livres:
         pbs = controler(doc_id)
+        avoir = strophes(sorted((OUTPUT / doc_id / "escriptorium").glob(f"{doc_id}_page_*.xml")))
         total += len(pbs)
-        print(f"{doc_id[:50]:50} {'ok' if not pbs else f'{len(pbs)} problème(s)'}")
+        verifier += len(avoir)
+        etat = "ok" if not pbs else f"{len(pbs)} problème(s)"
+        print(f"{doc_id[:50]:50} {etat}" + (f", {len(avoir)} à vérifier" if avoir else ""))
         for p in pbs[:10]:
             print("    ", p)
+        for p in avoir:
+            print("     à vérifier :", p)
     print("aucun problème" if not total else f"{total} problème(s)")
+    if verifier:
+        print(f"{verifier} vers en retrait à vérifier à l'œil (nouvelle strophe ?)")
     sys.exit(1 if total else 0)
 
 

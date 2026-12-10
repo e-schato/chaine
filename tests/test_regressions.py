@@ -172,3 +172,14 @@ def test_phrase_redecoupee_en_vers_couverte():
     assert couvert == ["Apres que Raymondin De Geoffroy"]
     assert any("Apres que Raymondin De Geoffroy" in c for c in couvert)
     assert not any("De Geoffroy Autre vers" in c for c in couvert)
+
+
+def test_vers_en_retrait_signales():
+    # 2026-12-10, Mélusine : « Il ne m'eut ſi toſt fait… » en retrait = nouvelle strophe non découpée
+    from controle_corpus import retraits
+    lignes = [(87, 56, "Le meffait de Geoffroy"), (86, 106, "Il m'appelle Serpente"), (86, 157, "Par vn fatal"),
+              (125, 203, "Il ne m'eut ſi toſt fait"), (90, 257, "Que ie ne tombe"), (87, 309, "Sans mouuement"),
+              (130, 355, "membre"), (92, 400, "Ha, dis-ie")]
+    assert retraits(lignes) == [3]          # « membre » : fin de vers reportée, minuscule
+    assert retraits(lignes, [(190, 215)]) == []  # à côté d'une lettrine
+    assert retraits([(130, 0, "Premier"), (90, 50, "Deux"), (91, 100, "Trois")]) == []  # première ligne
