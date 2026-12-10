@@ -387,7 +387,11 @@ document.querySelectorAll('button[data-k]').forEach(b=>b.onclick=()=>{b.blur();p
 $('finish').onclick=async()=>{const left=C.filter(c=>!D[c.key]).length;
  if(!confirm(`Noter la normalisation de ce livre comme terminée ?${left?` (${left} cas non tranchés garderont ${P==='claude'?'le texte actuel':'M2M100'})`:''}\nLes décisions sont reportées dans la TEI.`))return;
  const r=await (await post('finish')).json();
- $('finished').textContent=`Normalisation notée terminée : ${r.changed} segments modifiés dans la TEI.`;$('finish').blur()};
+ $('finished').textContent=`Normalisation notée terminée : ${r.changed} segments modifiés dans la TEI.`;$('finish').blur();
+ // après la relecture de Qwen : proposer une passe Claude (contresens que la relecture laisse passer : « est tué » pour « statué »…)
+ if(P!=='claude'&&confirm('Demander une passe Claude sur ce livre ?\nClaude relira toute la normalisation (contresens, mots coupés par l’OCR, noms propres) et vous proposera des corrections, à trancher ici comme celles de Qwen.\nRien ne se fait avant que vous disiez à Claude « fais les demandes Claude ».')){
+  const q=await (await fetch('/action',{method:'POST',body:JSON.stringify({action:'demander_claude',id:'__ID__'})})).json();
+  $('finished').textContent+=' '+(q.erreur||'Passe Claude demandée.')}};
 const pick=(id,k)=>$(id).onclick=()=>{if(window.getSelection().isCollapsed&&$('ed').hidden)press(k)};
 pick('prop','a');pick('base','o');
 $('doute').onclick=async()=>{const c=C[i];if(!c)return;const n=prompt('Votre doute sur ce segment (facultatif) :','');if(n===null)return;
