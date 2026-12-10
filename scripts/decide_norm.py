@@ -292,20 +292,39 @@ body{transition:background .2s}body.tranche{background:#f1f8f1}
 .lt{font:15px/1.4 "Junicode",Georgia,serif;color:#555}.li{font:17px/1.4 "Junicode",Georgia,serif;width:100%;box-sizing:border-box;padding:.15em .4em}
 #tr button{font:14px system-ui;padding:.15em .7em;margin:.3em .4em 0 0;cursor:pointer;border-radius:4px;border:1px solid #999;background:#fff}
 #trm{color:#8a4b00;font-size:14px}
+.haut{position:sticky;top:0;z-index:5;background:#fff;display:flex;gap:.8em;align-items:center;flex-wrap:wrap;padding:.5em 0;border-bottom:1px solid #e3e3e3;margin-bottom:.8em}
+body.tranche .haut{background:#f1f8f1}
+.haut button{font:14px system-ui;padding:.25em .7em;cursor:pointer;border-radius:4px;border:1px solid #bbb;background:#fff}
+.haut .nav{display:flex;gap:.3em;align-items:center}
+.haut #pos{font-weight:600}.haut #meta{color:#999;font-size:13px}
+.haut .droite{margin-left:auto;display:flex;gap:.6em;align-items:center}
+#done{color:#666;font-size:14px}
+button.prim{background:#2a7a2a!important;color:#fff!important;border-color:#2a7a2a!important;font-weight:600}
+details.repli{margin:.2em 0 .8em;font-size:14px}details.repli summary{cursor:pointer;color:#666}
+#remL{color:#7a5a00;margin-top:.3em}
+.btns{display:flex;gap:.5em;align-items:center;flex-wrap:wrap}.btns .sep{flex:1}
+.btns #doute{font-size:14px;border-color:#ccc;color:#555}
+.aide{color:#888;font-size:13px}
 </style>
 __NAV__
-<div class="bar"><span id="pos"></span><span id="meta"></span><span id="st" class="st"></span></div>
+<div class="haut">
+ <div class="nav"><button data-k="ArrowLeft" title="Cas précédent (←)">←</button><span id="pos"></span><button data-k="ArrowRight" title="Cas suivant (→)">→</button>
+  <button data-k="n" title="Prochain cas non tranché (N)">Prochain non tranché</button></div>
+ <span id="st" class="st"></span><span id="meta"></span>
+ <div class="droite"><span id="done"></span><span id="finished" class="aide"></span>
+  <button id="finish" title="Reporter toutes les décisions dans la TEI">Livre terminé</button></div>
+</div>
 <div class="bar" id="mem" style="color:#7a5a00"></div>
+<details class="repli" id="rem" hidden><summary id="remS"></summary><div id="remL"></div></details>
 <div>Texte d'origine</div><div id="orig" class="t orig"></div>
-<div id="tr"></div>
+<details class="repli" id="trd"><summary id="trS">Lignes sur l'image · corriger la transcription</summary><div id="tr"></div></details>
 <div><span id="blab">Normalisation (M2M100)</span> <small style="color:#888">— cliquer pour la garder</small></div><div id="base" class="t base pick" title="Garder ce texte (O)"></div>
 <div><span id="plab">Proposition (Qwen3.5)</span> <small style="color:#888">— cliquer pour l'accepter</small></div><div id="prop" class="t prop pick" title="Accepter la proposition (A)"></div>
 <div>Verdict</div><div id="verdict" class="t verdict"></div>
-<p class="btns"><button class="ok" data-k="a">Accepter la proposition (A)</button><button data-k="o">Garder le texte du dessus (O)</button><button data-k="e">Éditer (E)</button><button data-k="ArrowLeft">←</button><button data-k="ArrowRight">→</button><button data-k="n">Prochain non tranché (N)</button><button id="doute" type="button" title="Vous hésitez : Claude regardera ce segment quand vous le lui direz ; vous pouvez trancher autre chose en attendant">Doute : demander à Claude</button></p>
-<p class="bar"><button id="finish">Livre terminé : reporter les décisions dans la TEI</button><span id="finished"></span></p>
+<div class="btns"><button class="ok" data-k="a">Accepter la proposition (A)</button><button data-k="o">Garder le texte du dessus (O)</button><button data-k="e">Éditer (E)</button>
+ <span class="sep"></span><button id="doute" type="button" title="Vous hésitez : Claude regardera ce segment quand vous le lui direz ; vous pouvez trancher autre chose en attendant">Doute : demander à Claude</button></div>
 <div id="ed" hidden><textarea id="inp" rows="2"></textarea><div class="bar">Entrée : enregistrer · Échap : annuler</div></div>
-<p class="bar"><kbd>A</kbd> accepter <kbd>O</kbd> garder le texte du dessus <kbd>E</kbd> éditer
-<kbd>←</kbd><kbd>→</kbd> naviguer sans trancher <kbd>N</kbd> prochain cas non tranché · <span id="done"></span></p>
+<p class="aide"><kbd>A</kbd> accepter · <kbd>O</kbd> garder le texte du dessus · <kbd>E</kbd> éditer · <kbd>←</kbd><kbd>→</kbd> naviguer sans trancher · <kbd>N</kbd> prochain cas non tranché</p>
 <script>
 const post=async u=>{let r;try{r=await fetch(u.url||u,{method:'POST',headers:{'X-Livre':'__ID__'},body:u.body})}catch(e){alert('Le serveur ne répond pas (tableau de bord fermé ?) : rien n’a été enregistré. Relancez-le, puis rechargez cette page.');throw e}
  if(r.status===409){alert('Cette page est restée ouverte sur « __ID__ », mais l’interface sert maintenant un autre livre. Rien n’a été enregistré : rouvrez le livre depuis le tableau de bord.');throw new Error('autre livre')}
@@ -323,14 +342,17 @@ function diff(a,b){a=a.normalize('NFC').split(' ');b=b.normalize('NFC').split(' 
 function show(){if(!C.length){$('pos').textContent='Aucun cas.';return}
  const c=C[i],d=D[c.key],[o,p]=diff(c.base,c.proposal);
  $('pos').textContent=`${i+1} / ${C.length}`;$('meta').textContent=c.seg_id;
- $('mem').textContent=[...c.hints.map(h=>'mémoire : '+h),...c.removed.map(r=>'écartée : '+r)].join(' · ');
+ $('mem').textContent=c.hints.map(h=>h.startsWith('Claude')?h:'mémoire : '+h).join(' · ');
+ $('rem').hidden=!c.removed.length;$('remS').textContent=`${c.removed.length} différence${c.removed.length>1?'s':''} écartée${c.removed.length>1?'s':''} d’office (retour à la graphie d’origine, déjà refusé…)`;
+ $('remL').textContent=c.removed.join(' · ');
  $('plab').textContent=SRC[c.src||'qwen'];$('blab').textContent=P==='claude'?'Texte actuel (après vos décisions)':'Normalisation (M2M100)';
  $('orig').textContent=c.orig;showLines(c);$('base').innerHTML=o;$('prop').innerHTML=p;
  $('st').textContent=d?'tranché':'pas encore tranché';$('st').className='st '+(d?d.decision:'');
  const v=$('verdict');document.body.classList.toggle('tranche',!!d);
  if(d){v.className='t verdict v-'+d.decision;v.innerHTML=`<span class="lab">${LAB[d.decision==='kept'&&d.passe==='claude'?'kept_claude':d.decision]}</span>${esc(d.text)}`}
  else{v.className='t verdict';v.textContent='Pas encore tranché : A, O ou E pour trancher, flèches pour passer'}
- $('done').textContent=`${Object.keys(D).length} décidés (dont ${Object.values(D).filter(d=>d.decision.startsWith('auto')).length} d'office)`;$('ed').hidden=true}
+ const nd=C.filter(x=>D[x.key]).length;$('done').textContent=`${nd} / ${C.length} tranchés`;
+ $('finish').className=nd>=C.length?'prim':'';$('ed').hidden=true}
 async function save(decision,text){const c=C[i];const r={key:c.key,seg_id:c.seg_id,decision,base:c.base,text,pairs:c.pairs,passe:P,src:c.src||'qwen'};
  await post({url:'decide',body:JSON.stringify(r)});D[c.key]=r;show()}
 document.addEventListener('keydown',e=>{if(e.target.classList&&e.target.classList.contains('li')){
@@ -344,7 +366,8 @@ document.addEventListener('keydown',e=>{if(e.target.classList&&e.target.classLis
  else if(e.key==='ArrowRight'&&i<C.length-1){i++;show()}else if(e.key==='ArrowLeft'&&i>0){i--;show()}});
 const escA=s=>esc(s).replace(/"/g,'&quot;');
 const TRNOTE='Transcription corrigée : elle passera dans la TEI quand vous cliquerez sur « Refaire la TEI » dans le tableau de bord (Qwen n’est pas relancé, vos relectures restent faites).';
-function showLines(c){const L=LG[c.key]||[];
+function showLines(c){const L=LG[c.key]||[];$('trd').hidden=!L.length;
+ $('trS').textContent=`Lignes sur l’image (${L.length}) · corriger la transcription`+(TRF?' — transcription déjà corrigée, TEI à refaire':'');
  $('tr').innerHTML=L.map(l=>`<div class="ln"><img src="img/${encodeURIComponent(l.id)}" alt="" title="page ${l.page}"><span class="lt">${esc(l.text)}</span><input class="li" data-id="${escA(l.id)}" value="${escA(l.text)}" hidden></div>`).join('')
   +(L.length?`<button id="trb" type="button">Corriger la transcription</button><button id="trs" type="button" hidden>Enregistrer (Entrée)</button><button id="tra" type="button" hidden>Annuler (Échap)</button> <span id="trm">${TRF?TRNOTE:''}</span>`:'');
  if(!L.length)return;
@@ -360,7 +383,7 @@ async function saveLines(){let n=0;
 function fit(){const a=$('inp');a.style.height='auto';a.style.height=a.scrollHeight+4+'px'}
 $('inp').addEventListener('input',fit);
 const press=k=>document.dispatchEvent(new KeyboardEvent('keydown',{key:k}));
-document.querySelectorAll('.btns button').forEach(b=>b.onclick=()=>{b.blur();press(b.dataset.k)});
+document.querySelectorAll('button[data-k]').forEach(b=>b.onclick=()=>{b.blur();press(b.dataset.k)});
 $('finish').onclick=async()=>{const left=C.filter(c=>!D[c.key]).length;
  if(!confirm(`Noter la normalisation de ce livre comme terminée ?${left?` (${left} cas non tranchés garderont ${P==='claude'?'le texte actuel':'M2M100'})`:''}\nLes décisions sont reportées dans la TEI.`))return;
  const r=await (await post('finish')).json();
