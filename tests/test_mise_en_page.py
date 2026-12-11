@@ -169,3 +169,21 @@ def test_supprimer_une_zone():
     assert M.appliquer(t, {"op": "supprimer", "bloc": "b"})
     assert not M.appliquer(t, {"op": "supprimer", "bloc": "b"})  # déjà fait : rien
     assert [b.get("ID") for b in t.iter(f"{{{A}}}TextBlock")] == ["a"]
+
+
+def test_page_terminee_relance_la_normalisation(monkeypatch):
+    # 2026-12-10 : TEI à refaire mais normalisation encore notée faite : le lot aurait sauté Qwen
+    import batch
+    import tableau
+    import transcription
+    doc = "livre_page_terminee"
+    (OUTPUT / doc).mkdir(parents=True, exist_ok=True)
+    batch.save_state(doc, {"fait": {"qwen": "x", batch.HUMAN: "x", "qwen_norm": "x"}, transcription.FLAG: "x"})
+    file = []
+    monkeypatch.setattr(tableau, "catalogue", lambda: [{"id": doc, "doc_id": doc}])
+    monkeypatch.setattr(tableau, "enqueue", lambda d, steps, label: file.append((d, steps)) or "ok")
+    tableau.act("page_terminee", doc)
+    st = batch.load_state(doc)
+    assert "qwen_norm" not in st["fait"] and batch.PAGE_HUMAN in st["fait"]
+    assert transcription.FLAG not in st
+    assert file == [(doc, "tei,qwen_norm")]

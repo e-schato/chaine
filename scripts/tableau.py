@@ -560,6 +560,9 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
             batch.unmark(doc_id, ["tei", "qwen_norm"])
             transcription.clear_flag(doc_id)
             return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI et normalisation (mise en page corrigée)")}
+        # la TEI est à faire : une normalisation déjà notée faite portait sur l'ancienne TEI, le lot la sauterait
+        batch.unmark(doc_id, ["qwen_norm"])
+        transcription.clear_flag(doc_id)
         return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI et normalisation")}
     if action == "tei_transcription":  # transcription corrigée depuis la normalisation : TEI seule
         batch.unmark(doc_id, ["tei"])
