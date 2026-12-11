@@ -666,3 +666,11 @@ def test_interrupteur_qwen_dans_la_normalisation(tmp_path, monkeypatch):
     assert "Traiter" in tableau.act("qwen_norm_oui", "x")["message"]
     assert q.read_text() == "" and "qwen_norm" not in batch.load_state("x")["fait"]
     assert not (tmp_path / "x" / "norm" / "sans_qwen").exists()
+
+
+def test_case_qwen_a_cote_de_mise_en_page_terminee():
+    """2026-12-12 : « Mise en page terminée » a lancé Qwen sans que l'interrupteur soit visible ;
+    la case « Normalisation avec Qwen » est désormais à côté du bouton."""
+    import mise_en_page
+    assert 'id="qwen"' in mise_en_page.PAGE and "Normalisation avec Qwen" in mise_en_page.PAGE
+    assert "qwen_norm_non" in mise_en_page.PAGE and "qwen_norm_oui" in mise_en_page.PAGE

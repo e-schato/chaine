@@ -427,7 +427,10 @@ def page_json(doc_id: str, n: int) -> dict:
     st = batch.load_state(doc_id)
     livre = {"terminee": st.get("fait", {}).get(batch.PAGE_HUMAN), "tei": "tei" in st.get("fait", {}),
              "a_refaire": transcription.FLAG in st,
-             "norm_finie": batch.NORM_HUMAN in st.get("fait", {})}
+             "norm_finie": batch.NORM_HUMAN in st.get("fait", {}),
+             # case « Normalisation avec Qwen » à côté de « Mise en page terminée » (décochée : norm/sans_qwen)
+             "qwen_norm": not (OUTPUT / doc_id / "norm" / "sans_qwen").exists(),
+             "qwen_norm_fait": "qwen_norm" in st.get("fait", {})}
     return {"page": n, "pages": ps, "livre": livre, "w": W, "h": H, "blocs": blocs, "labels": LABELS,
             "ops_page": sum(1 for o in ops if o["page"] == n), "derniere": ops[-1] if ops else None}
 

@@ -53,6 +53,7 @@ __NAV__
  <div class="grp livre"><span class="lab">Livre</span>
   <span id="etat"></span>
   <button id="tei" class="sec" hidden title="Reporter les corrections dans la TEI (file d'attente du tableau)">Refaire la TEI</button>
+  <label id="lqwen" title="Décochée : Qwen ne relit pas la normalisation de ce livre ; seules les propositions de Claude et vos décisions comptent (modifiable ensuite dans la fiche du livre)"><input type="checkbox" id="qwen"> Normalisation avec Qwen</label>
   <button id="fini" class="prim" title="Toutes les pages sont justes : la TEI et la normalisation peuvent être calculées">✓ Mise en page terminée</button>
  </div>
 </div>
@@ -124,6 +125,7 @@ function dessiner(){
   const L=P.livre||{};
   $("etat").textContent=L.terminee?"✓ terminée"+(/^\d{4}/.test(L.terminee)?" le "+L.terminee.slice(0,10):""):"";
   $("fini").hidden=!!L.terminee;
+  $("lqwen").hidden=!!L.qwen_norm_fait;$("qwen").checked=L.qwen_norm!==false;
   $("tei").hidden=!(L.tei&&L.terminee&&L.a_refaire&&L.norm_finie);
   $("annuler").disabled=!P.derniere;
   $("annuler").title=P.derniere?`Défaire : ${P.derniere.op} (page ${P.derniere.page})`:"Aucune correction à défaire"}
@@ -152,6 +154,8 @@ $("claude").onclick=async()=>{const n=await saisir(`Qu'est-ce qui ne va pas sur 
   msg(r.erreur||r.message,!!r.erreur)};
 $("fini").onclick=async()=>{const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"page_terminee",id:ID})})).json();
   msg(r.erreur||r.message,!!r.erreur);charger(N,1)};
+$("qwen").onchange=async e=>{const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:e.target.checked?"qwen_norm_oui":"qwen_norm_non",id:ID})})).json();
+  msg(r.erreur||r.message,!!r.erreur)};
 $("tei").onclick=async()=>{const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"tei_transcription",id:ID})})).json();
   msg(r.erreur||r.message,!!r.erreur);setTimeout(()=>charger(N,1),1500)};
 const m=location.hash.match(/^#p(\d+)/);charger(m?+m[1]:1).then(alertes);
