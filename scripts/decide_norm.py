@@ -427,7 +427,7 @@ document.addEventListener('keydown',e=>{if(e.target.classList&&e.target.classLis
  else if(k==='n'){const j=C.findIndex((x,m)=>m>i&&!D[x.key]);const j0=j>=0?j:C.findIndex(x=>!D[x.key]);if(j0>=0){i=j0;show()}}
  else if(e.key==='ArrowRight'&&i<C.length-1){i++;show()}else if(e.key==='ArrowLeft'&&i>0){i--;show()}});
 const escA=s=>esc(s).replace(/"/g,'&quot;');
-const TRNOTE='Transcription corrigée : elle passera dans la TEI quand vous cliquerez sur « Refaire la TEI » dans le tableau de bord (Qwen n’est pas relancé ; seules les phrases changées reviendront à relire).';
+const TRNOTE='Transcription corrigée : elle passera dans la TEI quand vous cliquerez sur « Livre terminé » (en une fois avec vos autres corrections ; seules les phrases changées reviendront à relire).';
 function showLines(c){const L=LG[c.key]||[];$('trd').hidden=!L.length;
  $('trS').textContent=`Lignes sur l’image (${L.length}) · corriger la transcription`+(TRF?' — transcription déjà corrigée, TEI à refaire':'');
  $('tr').innerHTML=L.map(l=>`<div class="ln"><img src="img/${encodeURIComponent(l.id)}" alt="" title="page ${l.page}"><span class="lt">${esc(l.text)}</span><input class="li" data-id="${escA(l.id)}" value="${escA(l.text)}" hidden></div>`).join('')
@@ -449,11 +449,7 @@ document.querySelectorAll('button[data-k]').forEach(b=>b.onclick=()=>{b.blur();p
 $('finish').onclick=async()=>{const left=C.filter(c=>!D[c.key]).length;
  if(!await confirmer(`Noter la normalisation de ce livre comme terminée ?${left?` (${left} cas non tranchés garderont le texte actuel)`:''}\nLes décisions sont reportées dans la TEI.`))return;
  const r=await (await post('finish')).json();
- $('finished').textContent=`Normalisation notée terminée : ${r.changed} segments modifiés dans la TEI.`;$('finish').blur();
- // si Claude n’a pas encore relu ce livre : le proposer (contresens que la relecture laisse passer : « est tué » pour « statué »…)
- if(!CLF&&await confirmer('Demander une passe Claude sur ce livre ?\\nClaude relira toute la normalisation (contresens, mots coupés par l’OCR, noms propres) et vous proposera des corrections, à trancher ici comme celles de Qwen.\\nRien ne se fait avant que vous disiez à Claude « fais les demandes Claude ».')){
-  const q=await (await fetch('/action',{method:'POST',body:JSON.stringify({action:'demander_claude',id:'__ID__'})})).json();
-  $('finished').textContent+=' '+(q.erreur||'Passe Claude demandée.')}};
+ $('finished').textContent=`Normalisation notée terminée : ${r.changed} segments modifiés dans la TEI.`+(r.tei?` Vos corrections de transcription et de zones passent dans la TEI (${r.tei}) ; seules les phrases changées reviendront à relire.`:'');$('finish').blur()};
 const pick=(id,k)=>$(id).onclick=()=>{if(window.getSelection().isCollapsed&&$('ed').hidden)press(k)};
 pick('prop','a');pick('base','o');
 $('doute').onclick=async()=>{const c=C[i];if(!c)return;const n=await saisir('Votre doute sur ce segment (facultatif) :','');if(n===null)return;
@@ -494,7 +490,7 @@ def _memory() -> Memory:
 
 
 def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes = b"",
-          nav: str = "") -> tuple[int, str, bytes]:
+          nav: str = "", suite=None) -> tuple[int, str, bytes]:
     """Une requête de l'interface d'un livre -> (code, type, contenu). Sert l'interface seule (main) ou
     montée dans le tableau de bord sous /livre/<id>/norm/ ou /livre/<id>/claude/ (URL relatives)."""
     bk = _book(doc_id, passe)
@@ -540,7 +536,13 @@ def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes 
             if r.returncode == 0:
                 batch.mark(doc_id, batch.NORM_HUMAN, None, 0)
         refresh_etats(_memory())  # vos corrections peuvent créer des propositions dans d'autres livres
-        return 200, js, json.dumps({"ok": r.returncode == 0, "changed": int(m.group(1)) if m else 0}).encode()
+        # point 2 de l'audit du 2026-12-12 : les corrections d'OCR et de zones faites depuis la TEI s'accumulent
+        # et ne passent dans la TEI qu'ici, en une fois ; seules les phrases changées reviendront à relire
+        tei = ""
+        if r.returncode == 0 and transcription.FLAG in batch.load_state(doc_id) and suite:
+            tei = suite(doc_id)
+        return 200, js, json.dumps({"ok": r.returncode == 0, "changed": int(m.group(1)) if m else 0,
+                                    "tei": tei}).encode()
     if path == "/transcription":  # correction de la transcription d'une ligne (TEI à refaire)
         r = json.loads(body)
         with lock:

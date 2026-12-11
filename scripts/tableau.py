@@ -585,14 +585,12 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
             return {"message": f"{doc_id} : mise en page notée terminée ; la TEI attend la fin de la relecture de l'OCR."}
         if "tei" in fait and batch.NORM_HUMAN in fait:  # normalisation déjà relue : « Refaire la TEI » au besoin
             return {"message": f"{doc_id} : mise en page notée terminée."}
-        if "tei" in fait:  # TEI faite, normalisation pas encore relue : TEI refaite si des zones ont changé,
-            # Qwen ne relit que les segments changés, vos décisions déjà prises sont reportées (apply_norm.reporter)
-            st = batch.load_state(doc_id)
-            if transcription.FLAG not in st:
+        if "tei" in fait:  # TEI faite, normalisation pas encore relue : la TEI n'est pas refaite maintenant ;
+            # les zones corrigées passeront dans la TEI au « Livre terminé » de la normalisation (audit 2026-12-12)
+            if transcription.FLAG not in batch.load_state(doc_id):
                 return {"message": f"{doc_id} : mise en page notée terminée (aucune zone changée, TEI inchangée)."}
-            batch.unmark(doc_id, ["tei", "qwen_norm"])
-            transcription.clear_flag(doc_id)
-            return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI et normalisation (mise en page corrigée)")}
+            return {"message": f"{doc_id} : mise en page notée terminée. Vos corrections passeront dans la TEI "
+                               "quand vous cliquerez « Livre terminé » dans la relecture de la normalisation."}
         # la TEI est à faire : une normalisation déjà notée faite portait sur l'ancienne TEI, le lot la sauterait
         batch.unmark(doc_id, ["qwen_norm"])
         transcription.clear_flag(doc_id)
@@ -842,7 +840,7 @@ function statut(r,b){const id=r.doc_id,f=b.fait,E=Object.keys(b.erreurs).filter(
  if(E.length)return["e","erreur : "+E.map(k=>STEPLAB[k]).join(", ")];
  if(f.qwen&&!f.tranche){const e=b.ocr_etat;return["h","à vous : relecture de l'OCR"+(e?` (${e.par_vous} / ${e.a_vous})`:"")]}
  if(f.tranche&&!f.mise_en_page)return["h","à vous : mise en page"];
- if(npend(b)){const e=b.norm_etat||{};return["h","à vous : relecture de la normalisation"+(e.a_vous!==undefined?` (${ncas(e).join(" / ")})`:"")]}
+ if(npend(b)){const e=b.norm_etat||{};return["h","à vous : relecture de la normalisation"+(e.a_vous!==undefined?` (${ncas(e).join(" / ")})`:"")+(b.transcription?" · corrections à reporter au « Livre terminé »":"")]}
  if(b.transcription)return["h","à vous : transcription corrigée, TEI à refaire"];
  if(S.claude_demandes[id]!==undefined&&f.qwen_norm)return["w","Claude demandé"];
  if(b.publie&&b.a_republier)return["h","à vous : republier (TEI changée depuis la publication)"];
@@ -882,14 +880,13 @@ function nextAct(id,b){const f=b.fait,e=b.norm_etat||{};const qpos=S.file.attent
   if(e&&e.a_vous>0&&e.par_vous>=e.a_vous)return["decide_ocr","Terminer l'OCR","Toutes les lignes sont tranchées : cliquer « Livre terminé » dans la relecture",1];
   return["decide_ocr",b.dec_ocr_vous?"Reprendre l'OCR":"Relire l'OCR","À vous : relire les propositions de Qwen",1]}
  if(f.tranche&&!f.mise_en_page)return["decide_page","Relire la mise en page","À vous : vérifier les zones page par page, avant la TEI",1];
- if(b.transcription)return["tei_transcription","Refaire la TEI","Transcription ou zones corrigées (le "+b.transcription+") : les reporter dans la TEI ; les phrases changées reviendront à relire",1];
+ if(b.transcription&&f.qwen_norm&&!npend(b))return["tei_transcription","Refaire la TEI","Transcription ou zones corrigées (le "+b.transcription+") : les reporter dans la TEI ; les phrases changées reviendront à relire",1];
  if(dem!==undefined&&f.qwen_norm)return attente;
  if(f.qwen_norm&&e.claude_total===undefined&&!e.par_vous&&!f.tranche_norm)return["claude_livre","Relecture par Claude","Claude relit d'abord toute la normalisation (contresens, mots coupés, noms propres) ; vous trancherez ensuite ses propositions avec celles de Qwen",1];
  if(npend(b))return["decide_norm",e.par_vous?"Reprendre la norm.":"Relire la norm.","À vous : relire la normalisation"+(e.claude?" (avec "+e.claude+" proposition"+(e.claude>1?"s":"")+" de Claude)":""),1];
  if(!f.images&&!S.reseau)return["","Traiter","Hors ligne : les images de ce livre ne sont pas encore téléchargées. Il faut Internet pour le traiter.",-1];
  if(!f.qwen||(f.tranche&&!f.qwen_norm))return["traiter","Traiter",f.images?"Faire maintenant tout ce qui reste pour ce livre":"Télécharger les images puis faire tout ce qui reste pour ce livre",1];
  if(b.tei&&f.tranche_norm&&!b.bloque.length&&(!b.publie||b.a_republier)){
-  if(!b.publie&&e.claude_total===undefined)return["claude_livre","Relecture par Claude","Claude n'a pas encore relu ce livre : il le fait, vous tranchez ses propositions, puis vous publiez",1];
   return["publier",b.publie?"Republier":"Publier",b.publie?"La TEI a changé depuis la publication":"Livre entièrement relu : copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)",1]}
  return null}
 // livre publié sans rien en attente (relecture, propositions de Claude, demande, TEI à refaire, calcul) : ligne grisée
@@ -1146,7 +1143,8 @@ class Handler(BaseHTTPRequestHandler):
                                                 suite=lambda d: "file : " + act("suite", d).get("message", ""))
             else:
                 code, ctype, out = decide_norm.serve(doc_id, "claude" if kind == "claude" else "qwen", method, sub,
-                                                     self.headers, body, nav=nav)
+                                                     self.headers, body, nav=nav,
+                                                     suite=lambda d: act("tei_transcription", d).get("message", ""))
         except Exception as e:  # noqa: BLE001 — l'erreur s'affiche dans la page, le tableau continue
             import traceback
             traceback.print_exc()

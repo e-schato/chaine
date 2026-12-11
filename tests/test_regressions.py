@@ -593,3 +593,42 @@ def test_relecture_de_qwen_sautee(tmp_path, monkeypatch):
     assert blocages.blocages("x") == ["1 cas à trancher dans la relecture de la normalisation"]
     (norm / decide_norm.SANS_QWEN).touch()
     assert decide_norm.qwen_cases("x", None) == [] and blocages.blocages("x") == []
+
+
+def test_arquebusiers_forme_moderne():
+    from normalize import postprocess
+    assert postprocess("quatre mille harquebuziers et deux harquebuzades") == "quatre mille arquebusiers et deux arquebusades"
+    assert postprocess("Harquebusiers, l'harquebuserie, arquebuziers") == "Arquebusiers, l'arquebuserie, arquebusiers"
+
+
+def test_tei_refaite_une_seule_fois_au_livre_termine(tmp_path, monkeypatch):
+    """Audit du 2026-12-12, point 2 : pendant la relecture de la normalisation, les zones et la transcription
+    corrigées ne relancent pas la TEI ; elles passent dans la TEI au « Livre terminé », en une fois."""
+    import types
+    import batch, decide_norm, tableau, transcription
+    _livre_relu(tmp_path, monkeypatch, [("le roy", "le roi")], [_relu("le roy", "le roi")])
+    monkeypatch.setattr(tableau, "catalogue", lambda: [{"doc_id": "x"}])
+    files = []
+    monkeypatch.setattr(tableau, "enqueue", lambda d, steps, label: files.append(steps) or "file")
+    batch.save_state("x", {"fait": {"tranche": "1", batch.PAGE_HUMAN: "1", "tei": "1", "qwen_norm": "1"},
+                           transcription.FLAG: "2026-12-12 10:00"})
+    assert "Livre terminé" in tableau.act("page_terminee", "x")["message"]
+    assert files == [] and transcription.FLAG in batch.load_state("x")
+    monkeypatch.setattr(decide_norm, "refresh_etats", lambda mem: None)
+    monkeypatch.setattr(decide_norm, "_memory", lambda: None)
+    monkeypatch.setattr(decide_norm.subprocess, "run",
+                        lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="{'modifiés': 2}"))
+    suite = lambda d: tableau.act("tei_transcription", d)["message"]
+    code, _, out = decide_norm.serve("x", "qwen", "POST", "/finish", {"X-Livre": "x"}, b"", suite=suite)
+    assert code == 200 and json.loads(out)["tei"] == "file" and files == ["tei"]
+    st = batch.load_state("x")
+    assert transcription.FLAG not in st and batch.NORM_HUMAN in st["fait"] and "qwen_norm" in st["fait"]
+    code, _, out = decide_norm.serve("x", "qwen", "POST", "/finish", {"X-Livre": "x"}, b"", suite=suite)
+    assert json.loads(out)["tei"] == "" and files == ["tei"]  # rien à reporter : pas de nouvelle TEI
+
+
+def test_claude_ne_passe_jamais_apres_vous():
+    """Audit du 2026-12-12, point 1 : plus de passe Claude proposée après « Livre terminé » ni avant « Publier »."""
+    import decide_norm, tableau
+    assert "Demander une passe Claude sur ce livre" not in decide_norm.PAGE
+    assert "Claude n'a pas encore relu ce livre" not in tableau.PAGE

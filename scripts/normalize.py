@@ -46,7 +46,10 @@ def prepare(seg: str) -> str:
 
 def postprocess(reg: str) -> str:
     # M2M100 rend parfois l'apostrophe par un guillemet entre deux lettres (n"étaient, qu"à)
-    return re.sub(r'(?<=\w)"(?=\w)', "'", reg)
+    reg = re.sub(r'(?<=\w)"(?=\w)', "'", reg)
+    # forme moderne, sans h ni z : arquebusiers, arquebuse, arquebusade, arquebuserie (choix du 2026-12-11)
+    return re.sub(r"\b([Hh]?)([Aa])rquebu[sz]{1,2}",
+                  lambda m: ("A" if m.group(1) == "H" or m.group(2) == "A" else "a") + "rquebus", reg)
 
 
 class Normalizer:

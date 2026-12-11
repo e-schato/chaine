@@ -124,7 +124,7 @@ function dessiner(){
   const L=P.livre||{};
   $("etat").textContent=L.terminee?"✓ terminée"+(/^\d{4}/.test(L.terminee)?" le "+L.terminee.slice(0,10):""):"";
   $("fini").hidden=!!L.terminee;
-  $("tei").hidden=!(L.tei&&L.terminee&&L.a_refaire);
+  $("tei").hidden=!(L.tei&&L.terminee&&L.a_refaire&&L.norm_finie);
   $("annuler").disabled=!P.derniere;
   $("annuler").title=P.derniere?`Défaire : ${P.derniere.op} (page ${P.derniere.page})`:"Aucune correction à défaire"}
 function marquer(b){document.querySelectorAll("rect.z").forEach(r=>r.classList.toggle("on",r.dataset.b==b))}
