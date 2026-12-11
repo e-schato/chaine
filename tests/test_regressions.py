@@ -305,3 +305,43 @@ def test_images_des_lignes_lues_dans_un_autre_ordre():
            "<head><lb/>PAIX EN TETE DE PAGE.</head><p>" + "".join(f"<lb/>{v}" for v in pieds) + "</p>")
     lignes = segment_lines(doc)
     assert all(lignes.values()), [k for k, v in lignes.items() if not v]
+
+
+def test_exemples_refaits_apres_correction():
+    """Image redécoupée si le cadre de la ligne change ; plus d'exemple sur un texte d'origine remplacé."""
+    import json
+    from PIL import Image
+    import decide, decide_norm, exemples
+    from chemins import OUTPUT
+    doc = "essai-exemples-refaits"
+    esc, q, norm_ = OUTPUT / doc / "escriptorium", OUTPUT / doc / "qwen", OUTPUT / doc / "norm"
+    for p in (esc, q, norm_):
+        p.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (600, 300), "white").save(esc / f"{doc}_page_001.jpg")
+    xml = esc / f"{doc}_page_001.xml"
+
+    def alto(w):
+        xml.write_text(f'''<alto xmlns="http://www.loc.gov/standards/alto/ns-v4#"><Description><sourceImageInformation>
+<fileName>{doc}_page_001.jpg</fileName></sourceImageInformation></Description><Layout><Page WIDTH="600" HEIGHT="300"><PrintSpace>
+<TextBlock ID="b"><TextLine ID="l1" HPOS="50" VPOS="50" WIDTH="{w}" HEIGHT="60"><String CONTENT="toutes" HPOS="50" VPOS="50" WIDTH="{w}" HEIGHT="60" WC="1"/></TextLine></TextBlock>
+</PrintSpace></Page></Layout></alto>''', encoding="utf-8")
+
+    def tei(orig):
+        (OUTPUT / doc / f"{doc}.tei.xml").write_text(f'<TEI xmlns="http://www.tei-c.org/ns/1.0"><text><body><p><seg>'
+                                                     f'<orig>{orig}</orig><reg>toutes</reg></seg></p></body></text></TEI>', encoding="utf-8")
+    (q / "decisions.jsonl").write_text(json.dumps({"line_id": "l1", "page": 1, "decision": "edit", "ocr": "toures",
+                                                   "text": "toutes", "pairs": []}) + "\n", encoding="utf-8")
+    (norm_ / "decisions.jsonl").write_text("".join(json.dumps({"key": k, "seg_id": "s1", "decision": "edit", "base": k,
+                                                   "text": "toutes", "pairs": []}) + "\n" for k in ("toures", "toutes")), encoding="utf-8")
+    sources = lambda: [r["source"] for r in map(json.loads, (decide_norm.TRAIN / "segments.jsonl").open(encoding="utf-8")) if r["doc_id"] == doc]
+    img = decide.TRAIN / doc / "l1.jpg"
+
+    alto(100), tei("toures")
+    assert exemples.rafraichir(doc) == (1, 1) and sources() == ["toures"]
+    avant = Image.open(img).size
+    alto(300), tei("toutes")  # cadre agrandi, transcription corrigée
+    assert exemples.rafraichir(doc) == (1, 1) and sources() == ["toutes"]
+    assert Image.open(img).size[0] == avant[0] + 200
+    (esc / f"{doc}_page_001.jpg").unlink()  # page archivée : l'image de la ligne reste
+    alto(100)
+    assert exemples.rafraichir(doc)[0] == 1 and Image.open(img).size[0] == avant[0] + 200

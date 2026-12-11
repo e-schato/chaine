@@ -34,7 +34,7 @@ from PIL import Image
 
 import apply_decisions
 import batch
-from fichiers import replace_book_rows
+from fichiers import replace_book_rows, write_text
 from memory import Memory, last_decisions
 from qwen_compare import load, norm
 
@@ -58,14 +58,20 @@ def crop_line(doc_id: str, line_id: str, boxes: dict, out: Path) -> bool:
     return True
 
 
-def ecrire_exemples(doc_id: str, dec_path: Path, boxes: dict | None = None) -> int:
+def ecrire_exemples(doc_id: str, dec_path: Path, boxes: dict | None = None, recadrer: bool = False) -> int:
     """Exemples d'entraînement du livre : une ligne par ligne tranchée par vous, avec l'image de la ligne
     (source, gardée pour survivre à l'archivage des pages) et la dernière transcription retenue (cible).
     Ni décisions d'office (personne ne les a validées) ni lignes supprimées. Récrit à chaque décision :
-    seule la version finale reste."""
+    seule la version finale reste. recadrer : redécoupe les images des lignes dont le cadre a changé depuis
+    (cadre agrandi, ligne déplacée), sinon l'exemple montrerait autre chose que le texte ; l'image d'une page
+    archivée est gardée telle quelle."""
     if not dec_path.exists():
         return 0
     rows = []
+    cadres_path = TRAIN / doc_id / "cadres.json"  # cadre de chaque image au moment de sa découpe
+    cadres = json.loads(cadres_path.read_text(encoding="utf-8")) if recadrer and cadres_path.exists() else {}
+    if recadrer:
+        boxes = line_boxes(doc_id)
     for line_id, d in last_decisions(dec_path).items():
         img = TRAIN / doc_id / f"{line_id}.jpg"
         if d["decision"] == "delete" or d.get("exemple") is False:
@@ -75,6 +81,9 @@ def ecrire_exemples(doc_id: str, dec_path: Path, boxes: dict | None = None) -> i
             continue
         if d["decision"].startswith("auto") or not d.get("text"):
             continue
+        if recadrer and line_id in boxes and cadres.get(line_id) != list(boxes[line_id][1]):
+            if crop_line(doc_id, line_id, boxes, img):
+                cadres[line_id] = list(boxes[line_id][1])
         if not img.exists():
             if boxes is None:
                 boxes = line_boxes(doc_id)
@@ -83,6 +92,8 @@ def ecrire_exemples(doc_id: str, dec_path: Path, boxes: dict | None = None) -> i
         rows.append({"doc_id": doc_id, "line_id": line_id, "page": d.get("page"),
                      "image": f"{doc_id}/{img.name}", "cible": d["text"]})
     replace_book_rows(TRAIN / "lignes.jsonl", doc_id, rows)
+    if recadrer and cadres:
+        write_text(cadres_path, json.dumps({k: v for k, v in sorted(cadres.items()) if (TRAIN / doc_id / f"{k}.jpg").exists()}))
     return len(rows)
 
 

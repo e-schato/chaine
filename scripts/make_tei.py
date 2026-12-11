@@ -213,6 +213,9 @@ def main():
 
     write_tei(tree, out)
     print(f"TEI écrit : {out} ({len(alto_files)} pages)")
+    if args.out == OUTPUT:
+        import exemples  # le texte ou les cadres ont pu changer : données d'entraînement à jour
+        print("exemples d'entraînement : {} ligne(s), {} segment(s)".format(*exemples.rafraichir(args.id)))
 
 
 if __name__ == "__main__":
