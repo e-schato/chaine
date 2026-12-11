@@ -632,3 +632,14 @@ def test_claude_ne_passe_jamais_apres_vous():
     import decide_norm, tableau
     assert "Demander une passe Claude sur ce livre" not in decide_norm.PAGE
     assert "Claude n'a pas encore relu ce livre" not in tableau.PAGE
+
+
+def test_avertissements_memoire_et_disque(tmp_path, monkeypatch):
+    """Audit du 2026-12-12 : le tableau avertit quand la mémoire des décisions met plus de 3 s à charger
+    et quand il reste moins de 15 Go sur le disque."""
+    import decide_norm, tableau
+    monkeypatch.setattr(decide_norm, "DUREE_MEMOIRE", tmp_path / "duree.json")
+    assert decide_norm.duree_memoire() == {}
+    monkeypatch.setattr(decide_norm, "Memory", lambda *a: "mem")
+    assert decide_norm._memory() == "mem" and decide_norm.duree_memoire()["secondes"] < decide_norm.SEUIL_MEMOIRE
+    assert "Mémoire des décisions à optimiser" in tableau.PAGE and "supprimer les images des livres publiés" in tableau.PAGE

@@ -29,6 +29,7 @@ import json
 import re
 import subprocess
 import threading
+import time
 import unicodedata
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -44,7 +45,7 @@ from lxml import etree
 from qwen_norm import orig_text
 from tei_segments import T
 
-from chemins import ROOT, OUTPUT, ENTRAINEMENT, PY
+from chemins import ROOT, OUTPUT, ENTRAINEMENT, PY, LOGS
 ETAT = "etat.json"  # norm/etat.json : avancement lu par le tableau de bord
 
 
@@ -485,8 +486,27 @@ def _book(doc_id: str, passe: str) -> dict:
         return _books[doc_id, passe]
 
 
+DUREE_MEMOIRE = LOGS / "duree_memoire.json"  # dernier temps de chargement de la mémoire (avertissement du tableau)
+SEUIL_MEMOIRE = 3.0  # secondes : au-delà, la mémoire est à garder en cache (audit du 2026-12-12)
+
+
 def _memory() -> Memory:
-    return Memory("*/norm/decisions.jsonl", "norm", norm_pairs)
+    t = time.time()
+    mem = Memory("*/norm/decisions.jsonl", "norm", norm_pairs)
+    try:
+        DUREE_MEMOIRE.parent.mkdir(parents=True, exist_ok=True)
+        DUREE_MEMOIRE.write_text(json.dumps({"secondes": round(time.time() - t, 2),
+                                             "date": time.strftime("%Y-%m-%d %H:%M")}), encoding="utf-8")
+    except OSError:
+        pass
+    return mem
+
+
+def duree_memoire() -> dict:
+    try:
+        return json.loads(DUREE_MEMOIRE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes = b"",

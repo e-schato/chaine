@@ -315,6 +315,7 @@ def state() -> dict:
     return {"livres": books, "lots": lots(procs), "processus": other, "file": q, "ecartes": batch.ecartes(),
             "claude_demandes": claude_norm.requests(), "claude_precisions": claude_norm.precisions(), "vitesses": step_rates(), "essai": essai_exemples_norm.etat(),
             "disque": round(shutil.disk_usage(ROOT).free / 1e9, 1), "reseau": online(),
+            "memoire": decide_norm.duree_memoire(), "seuil_memoire": decide_norm.SEUIL_MEMOIRE,
             "corpus_a_envoyer": publier.a_envoyer(),
             "sauvegarde": sauvegarder.lire_etat(), "aujourdhui": time.strftime("%Y-%m-%d"),
             "heure": time.strftime("%H:%M:%S"), "maintenant": time.time()}
@@ -774,7 +775,7 @@ tr.fini td{color:#999;background:#f4f4f4}tr.fini .sg{opacity:.45}tr.fini button{
 </style>
 <header id="hd">
  <div class="row"><h1>e-schato — tableau de bord</h1>
-  <span id="disk" class="pill"></span><span id="net" class="pill"></span><span id="sauv" class="pill" style="cursor:pointer" onclick="sauver()"></span><span id="corpus" class="pill" style="cursor:pointer;background:#fff3cd" onclick="envoyerCorpus(false)" title="Des publications attendent d'être envoyées sur GitHub" hidden></span><span id="counts" class="id"></span>
+  <span id="disk" class="pill"></span><span id="net" class="pill"></span><span id="mem" class="pill ko" hidden></span><span id="sauv" class="pill" style="cursor:pointer" onclick="sauver()"></span><span id="corpus" class="pill" style="cursor:pointer;background:#fff3cd" onclick="envoyerCorpus(false)" title="Des publications attendent d'être envoyées sur GitHub" hidden></span><span id="counts" class="id"></span>
   <span id="msg"></span><span id="clock" class="id"></span></div>
 </header>
 <section id="zones">
@@ -974,7 +975,9 @@ function machine(){const F=S.file,cur=F.courant;let h="";
   +(E.fait?` · <a href="/essai/exemples-norm">résultats partiels</a>`:"")}
 async function essai(){if(await confirmer("Mettre l'essai dans la file ?\nQwen relit 60 segments avec des exemples (≈ 10 à 15 min, calcul lourd) ; il passe quand son tour vient, comme un livre. Rien n'est modifié dans les livres."))act("essai_exemples_norm",null)}
 function header(){const b=Object.entries(S.livres).filter(([d])=>S.ecartes[d]===undefined).map(([,x])=>x),n=k=>b.filter(x=>x.fait[k]).length;
- $("disk").textContent=`Disque : ${S.disque} Go libres`;$("disk").className="pill "+(S.disque<15?"ko":"ok");
+ $("disk").textContent=`Disque : ${S.disque} Go libres`+(S.disque<15?" · place disque : supprimer les images des livres publiés (retéléchargeables depuis IIIF)":"");$("disk").className="pill "+(S.disque<15?"ko":"ok");
+ {const M=S.memoire||{};$("mem").hidden=!(M.secondes>S.seuil_memoire);
+  $("mem").textContent=`Mémoire des décisions à optimiser (${M.secondes} s à charger, le ${M.date}) : demandez-le à Claude`}
  $("net").textContent=S.reseau?"Réseau : oui":"Réseau : non (hors ligne)";$("net").className="pill "+(S.reseau?"ok":"ko");
  const V=S.sauvegarde||{},vj=V.date?Math.round((new Date(S.aujourdhui)-new Date(V.date))/864e5):null;
  {const c=S.corpus_a_envoyer||{fichiers:[],commits:0},n=c.fichiers.filter(f=>f.startsWith("tei/")).length;
