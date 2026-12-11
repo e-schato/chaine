@@ -29,6 +29,7 @@ import batch
 import claude_norm
 import decide
 import decide_norm
+from fichiers import read_jsonl
 import essai_exemples_norm
 import mise_en_page
 import blocages
@@ -209,6 +210,7 @@ def book_state(doc_id: str, pages: int | None, publies: dict | None = None,
             # TEI refaite depuis la publication : la version en ligne est l'ancienne
             "a_republier": bool(ident) and _mtime(out / f"{doc_id}.tei.xml") > _mtime(publier.tei_dir() / f"{ident}.xml"),
             "claude_ocr": (out / "qwen" / "claude_ocr.jsonl").exists(),
+            "sans_qwen": (out / "norm" / decide_norm.SANS_QWEN).exists(),
             "bloque": blocages.blocages(doc_id, frais=False, demandes=demandes) if "qwen" in fait else []}
 
 
@@ -502,6 +504,27 @@ def write_queue(q: dict) -> None:
     tmp.replace(QUEUE)
 
 
+def qwen_norm_actif(doc_id: str, oui: bool) -> str:
+    """Active ou désactive Qwen dans la normalisation de ce livre (fichier norm/sans_qwen). Désactivé : la relecture
+    ne montre plus ses cas, et s'il n'a pas encore tourné, il ne tourne pas. Réactivé : les segments qu'il n'a
+    jamais relus (notés sans_qwen par qwen_norm.py) lui sont rendus ; « Traiter » le relance sur eux."""
+    norm = OUTPUT / doc_id / "norm"
+    marque, q = norm / decide_norm.SANS_QWEN, norm / "qwen.jsonl"
+    if not oui:
+        norm.mkdir(parents=True, exist_ok=True)
+        marque.touch()
+        return f"{doc_id} : Qwen désactivé pour la normalisation ; seules vos décisions et celles de Claude comptent."
+    marque.unlink(missing_ok=True)
+    recs = read_jsonl(q) if q.exists() else []
+    garde = [r for r in recs if not r.get("sans_qwen")]
+    if len(garde) == len(recs):
+        return f"{doc_id} : Qwen réactivé pour la normalisation ; ses propositions reviennent dans la relecture."
+    q.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in garde), encoding="utf-8")
+    batch.unmark(doc_id, ["qwen_norm"])
+    return (f"{doc_id} : Qwen réactivé ; il n'a pas encore relu {len(recs) - len(garde)} segments : "
+            "cliquez « Traiter » pour qu'il le fasse.")
+
+
 def enqueue(doc_id: str, steps: str, label: str) -> str:
     with _qlock:
         q = read_queue()
@@ -600,6 +623,8 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
         batch.unmark(doc_id, ["tei"])
         transcription.clear_flag(doc_id)
         return {"message": enqueue(doc_id, "tei", "TEI refaite (transcription corrigée)")}
+    if action in ("qwen_norm_oui", "qwen_norm_non"):  # interrupteur de la fiche : Qwen dans la normalisation
+        return {"message": qwen_norm_actif(doc_id, action == "qwen_norm_oui")}
     if action == "tei":  # refaire la TEI (et la relecture des segments changés)
         batch.unmark(doc_id, ["tei", "qwen_norm", batch.NORM_HUMAN])
         return {"message": enqueue(doc_id, "tei,qwen_norm", "TEI refaite")}
@@ -1044,6 +1069,7 @@ function drawFiche(){const id=FID;if(!id||!S)return;const r=T[id]||{doc_id:id,ti
   f.qwen?A("decide_ocr","Relecture OCR","Ouvrir l'interface de décision OCR"):"",
   f.ocr?A("decide_page","Mise en page","Corriger les zones (étiquettes, strophes, lignes hors zone, ordre de lecture) page par page"):"",
   f.qwen_norm?A("decide_norm","Relecture norm.","Ouvrir l'interface de décision de la normalisation"):"",
+  b.en_cours.length?"":b.sans_qwen?A("qwen_norm_oui","Normalisation avec Qwen : non → oui","Qwen relira la normalisation de ce livre et ses propositions seront à trancher"):A("qwen_norm_non","Normalisation avec Qwen : oui → non","Sans Qwen : la relecture ne montre que les propositions de Claude et vos décisions ; Qwen ne tourne pas s'il n'a pas encore tourné"),
   b.transcription?A("tei_transcription","Refaire la TEI (corrections)","Reporter dans la TEI la transcription ou la mise en page corrigées, sans relancer Qwen ; seules les phrases changées reviendront à relire"):"",
   S.claude_demandes[id]!==undefined?A("annuler_claude","Annuler la demande à Claude"):"",
   `<button title="Claude relira la normalisation (passe complète) ou le point que vous précisez ; vous trancherez ses propositions" onclick="demanderClaude('${esc(id)}')">Demander à Claude</button>`,

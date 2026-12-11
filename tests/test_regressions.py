@@ -643,3 +643,26 @@ def test_avertissements_memoire_et_disque(tmp_path, monkeypatch):
     monkeypatch.setattr(decide_norm, "Memory", lambda *a: "mem")
     assert decide_norm._memory() == "mem" and decide_norm.duree_memoire()["secondes"] < decide_norm.SEUIL_MEMOIRE
     assert "Mémoire des décisions à optimiser" in tableau.PAGE and "supprimer les images des livres publiés" in tableau.PAGE
+
+
+def test_interrupteur_qwen_dans_la_normalisation(tmp_path, monkeypatch):
+    """2026-12-12 : Qwen reste dans la chaîne, activable ou non par livre depuis la fiche. Désactivé avant son
+    calcul, il ne tourne pas ; réactivé, les segments qu'il n'a pas relus lui sont rendus."""
+    import sys
+    import batch, qwen_norm, tableau
+    monkeypatch.setattr(qwen_norm, "OUTPUT", tmp_path)
+    monkeypatch.setattr(tableau, "OUTPUT", tmp_path)
+    monkeypatch.setattr(batch, "OUTPUT", tmp_path)
+    monkeypatch.setattr(tableau, "catalogue", lambda: [{"doc_id": "x"}])
+    monkeypatch.setattr(qwen_norm, "segments", lambda d: iter([("x_s0", "le roy", "le roi", 0.9)]))
+    assert "désactivé" in tableau.act("qwen_norm_non", "x")["message"]
+    monkeypatch.setattr(sys, "argv", ["qwen_norm.py", "--id", "x"])
+    monkeypatch.setitem(sys.modules, "mlx_vlm", None)  # le modèle ne doit pas être chargé
+    qwen_norm.main()
+    q = tmp_path / "x" / "norm" / "qwen.jsonl"
+    rec = json.loads(q.read_text())
+    assert rec["qwen"] == "le roi" and rec["sans_qwen"]
+    batch.save_state("x", {"fait": {"tei": "1", "qwen_norm": "1"}})
+    assert "Traiter" in tableau.act("qwen_norm_oui", "x")["message"]
+    assert q.read_text() == "" and "qwen_norm" not in batch.load_state("x")["fait"]
+    assert not (tmp_path / "x" / "norm" / "sans_qwen").exists()

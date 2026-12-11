@@ -76,6 +76,22 @@ def segments(doc_id: str):
             yield seg.get("{http://www.w3.org/XML/1998/namespace}id"), orig_text(seg), reg.text, reg.get("cert")
 
 
+def sans_qwen(doc_id: str, out: Path, done: set[str]) -> int:
+    """Livre où Qwen est désactivé : chaque segment est noté avec la normalisation automatique telle quelle
+    (marque sans_qwen), pour que la relecture et les comptes du tableau fonctionnent comme d'habitude.
+    Si Qwen est réactivé, ces lignes sont retirées et Qwen relit les segments (tableau, action qwen_norm_oui)."""
+    n = 0
+    with out.open("a", encoding="utf-8") as fh:
+        for seg_id, orig, reg, cert in segments(doc_id):
+            if orig in done:
+                continue
+            fh.write(json.dumps({"seg_id": seg_id, "orig": orig, "reg": reg, "cert": cert, "qwen": reg,
+                                 "sans_qwen": True}, ensure_ascii=False) + "\n")
+            done.add(orig)
+            n += 1
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--id", required=True)
@@ -83,12 +99,15 @@ def main():
     ap.add_argument("--exemples", action="store_true", help="ajouter à la consigne des exemples validés (FreEMnorm, vos décisions)")
     args = ap.parse_args()
 
-    from mlx_vlm import generate, load
-    from mlx_vlm.prompt_utils import apply_chat_template
-
     out = OUTPUT / args.id / "norm" / "qwen.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     done = {d["orig"] for d in read_jsonl(out)} if out.exists() else set()
+    if (out.parent / "sans_qwen").exists():  # Qwen désactivé pour ce livre (fiche du tableau) : pas de calcul
+        sans_qwen(args.id, out, done)
+        return
+
+    from mlx_vlm import generate, load
+    from mlx_vlm.prompt_utils import apply_chat_template
     model, processor = load(MODEL)
     bank = None
     if args.exemples:
