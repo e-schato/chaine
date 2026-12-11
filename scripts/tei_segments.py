@@ -128,8 +128,9 @@ def collect_blocks(root) -> list[tuple]:
         kids = list(el)
         # milestone : numéro de page ajouté par LADAS2TEI ; fw, stamp : titre courant, signature, tampon posés
         # au saut de page quand le paragraphe continue sur la page suivante (leur texte n'est pas normalisé)
+        # (de même pour une note manuscrite en tête de page : folio d'un possesseur)
         allowed = ("lb", "pb", "milestone", "fw", "stamp")
-        if not kids or any(_local(k) not in allowed and (_local(k), k.get("rend")) != ("hi", "drop-capital")
+        if not kids or any(_local(k) not in allowed and (_local(k), k.get("type")) != ("note", "handwritten") and (_local(k), k.get("rend")) != ("hi", "drop-capital")
                            for k in kids):
             continue
         stream, marks = el.text or "", []

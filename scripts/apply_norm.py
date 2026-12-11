@@ -37,23 +37,41 @@ def declare_resp(root):
     etree.SubElement(resp_stmt, T("name")).text = "e-schato"
 
 
+def _proche(a: str, b: str) -> float:
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    return sm.ratio() if sm.real_quick_ratio() >= 0.9 and sm.quick_ratio() >= 0.9 else 0.0
+
+
+def correspondances(old: dict, new: dict, known: set) -> dict[str, str]:
+    """Ancien texte de segment -> nouveau, pour les décisions que le changement laisserait orphelines."""
+    mapping, pris, textes = {}, set(), set(new.values())
+    for i, txt in new.items():
+        o = old.get(i)
+        if o and o != txt and o in known and txt not in known and o not in textes and _proche(o, txt) >= 0.9:
+            mapping[o] = txt
+            pris.add(txt)
+    for o in old.values():
+        if o not in known or o in textes or o in mapping:
+            continue
+        notes = sorted(((_proche(o, t), t) for t in textes - known - pris), reverse=True)[:2]
+        if notes and notes[0][0] >= 0.9 and (len(notes) == 1 or notes[0][0] > notes[1][0]):
+            mapping[o] = notes[0][1]
+            pris.add(notes[0][1])
+    return mapping
+
+
 def rattacher(old_root, new_root, doc_id: str) -> int:
     """Une correction de l'OCR change le texte d'origine d'un segment, donc la clé de ses décisions de
     normalisation : sans rattachement, elles ne retrouveraient plus leur segment et la TEI régénérée
     reprendrait la normalisation automatique. On compare l'ancienne TEI et la nouvelle segment par segment
-    (même xml:id, texte très proche, par exemple « ayat » devenu « ayãt ») et on renomme la clé dans les
+    (même xml:id, sinon n'importe où
+    dans le livre si la mise en page a décalé les numéros ; texte très proche, « ayat » devenu « ayãt ») et on renomme la clé dans les
     fichiers de normalisation du livre. Renvoie le nombre de segments rattachés."""
     xid = "{http://www.w3.org/XML/1998/namespace}id"
     old = {s.get(xid): orig_text(s) for s in old_root.iter(T("seg"))}
     new = {s.get(xid): orig_text(s) for s in new_root.iter(T("seg"))}
     norm = OUTPUT / doc_id / "norm"
-    known = set(last_decisions(norm / "decisions.jsonl"))
-    mapping = {}
-    for i, txt in new.items():
-        o = old.get(i)
-        if o and o != txt and o in known and txt not in known and o not in new.values() \
-                and difflib.SequenceMatcher(None, o, txt, autojunk=False).ratio() >= 0.9:
-            mapping[o] = txt
+    mapping = correspondances(old, new, set(last_decisions(norm / "decisions.jsonl")))
     if not mapping:
         return 0
     for name in ("decisions.jsonl", "qwen.jsonl", "claude.jsonl"):

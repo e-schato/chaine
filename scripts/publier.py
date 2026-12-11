@@ -30,6 +30,7 @@ from pathlib import Path
 from lxml import etree
 
 import batch
+from blocages import blocages
 from chemins import BASE, CORPUS_LIBELLES, DATA, OUTPUT
 
 TEI_NS = "http://www.tei-c.org/ns/1.0"
@@ -262,8 +263,8 @@ def publier(doc_id: str, ustc: int | None = None, hors_ustc: bool = False, corpu
         raise Refus(f"{doc_id} : pas encore de TEI.")
     if doc_id in batch.ecartes():
         raise Refus(f"{doc_id} est écarté du corpus.")
-    if "tranche" not in batch.load_state(doc_id).get("fait", {}):
-        raise Refus(f"{doc_id} : l'OCR n'a pas encore été tranché (bouton « Livre terminé » de la relecture OCR).")
+    if reste := blocages(doc_id):  # ordre de la chaîne : rien ne se publie avant d'avoir été entièrement relu
+        raise Refus(f"{doc_id}, il reste à faire : {' ; '.join(reste)}.")
     root = etree.parse(str(src)).getroot()
     bibl = root.find(".//t:sourceDesc/t:bibl", NS)
     if bibl is None:

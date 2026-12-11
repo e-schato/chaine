@@ -5,10 +5,13 @@
    « fais une passe de normalisation sur <id> ».
 2. Claude relit ce fichier et écrit ses propositions dans output/<id>/norm/claude_propositions.tsv
    (seg_id, origine, proposition, remarque), seulement pour les segments qu'il changerait. La colonne
-   origine (texte d'origine recopié de pour_claude.tsv) départage deux segments au même seg_id.
+   page (facultative) ouvre la mise en page ; une remarque commençant par « doute » fait un cas à trancher même
+   sans changement proposé (doute sur l'OCR, les zones…) : tout ce que Claude laisse à décider passe par là.
+   La colonne origine (texte d'origine recopié de pour_claude.tsv) départage deux segments au même seg_id.
 3. import : vérifie ces propositions et les range dans output/<id>/norm/claude.jsonl.
 4. Vous les tranchez dans l'interface habituelle, ouverte par le tableau de bord (« Passe Claude ») ou par
    .venv/bin/python scripts/decide_norm.py --id <id> --passe claude
+   Ce qui porte sur l'OCR ou les zones avant la TEI : export-ocr et import-ocr (relecture de l'OCR).
    Rien n'entre dans la TEI sans votre décision ; elles y sont reportées par « Livre terminé ».
 
 Les décisions de cette passe portent "passe": "claude" dans norm/decisions.jsonl ; la TEI prend la
@@ -91,6 +94,17 @@ def current_text(doc_id: str) -> list[dict]:
             continue
         cur = dec[d["orig"]]["text"] if d["orig"] in dec else d["reg"]
         out.append({"seg_id": d["seg_id"], "orig": d["orig"], "actuel": cur})
+    # phrases changées depuis la relecture de Qwen (transcription ou zones corrigées) : absentes de qwen.jsonl
+    from lxml import etree
+    from qwen_norm import orig_text
+    from tei_segments import T
+    tei, vus = OUTPUT / doc_id / f"{doc_id}.tei.xml", {s["orig"] for s in out}
+    for seg in etree.parse(str(tei)).getroot().iter(T("seg")) if tei.exists() else ():
+        o, reg = orig_text(seg), seg.find(T("reg"))
+        if o not in vus and reg is not None and (reg.text or "").strip():
+            vus.add(o)
+            out.append({"seg_id": seg.get("{http://www.w3.org/XML/1998/namespace}id"), "orig": o,
+                        "actuel": dec[o]["text"] if o in dec else reg.text})
     return out
 
 
@@ -112,6 +126,7 @@ def import_(doc_id: str) -> tuple[int, list[str]]:
     for s in current_text(doc_id):
         segs.setdefault(s["seg_id"], []).append(s)
     out, problems = [], []
+    lot = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}"  # chaque passe est une nouvelle série de cas
     with (norm / "claude_propositions.tsv").open(encoding="utf-8") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
             sid, prop = (row.get("seg_id") or "").strip(), " ".join((row.get("proposition") or "").split())
@@ -121,10 +136,24 @@ def import_(doc_id: str) -> tuple[int, list[str]]:
                 problems.append(f"{sid} : segment {'inconnu' if not cands else 'ambigu (ajouter la colonne origine)'}")
                 continue
             s = cands[0]
-            if not prop or prop == s["actuel"]:
+            note = (row.get("remarque") or "").strip()
+            # un doute (remarque commençant par « doute ») est un cas à trancher même sans autre texte à proposer :
+            # OCR, zone… Rien de ce que Claude laisse à décider ne doit rester dans le chat seulement.
+            if not prop or (prop == s["actuel"] and not note.lower().startswith("doute")):
                 continue
             out.append({"seg_id": sid, "orig": s["orig"], "base": s["actuel"], "proposal": prop,
-                        "note": (row.get("remarque") or "").strip()})
+                        "note": note, "lot": lot})
+            if (row.get("page") or "").strip().isdigit():
+                out[-1]["page"] = int(row["page"])
+    # propositions d'une passe précédente que vous n'avez pas encore tranchées : gardées
+    from decide_norm import interface_decisions
+    old = [d for d in (read_jsonl(norm / "claude.jsonl") if (norm / "claude.jsonl").exists() else [])
+           if d["orig"] not in {o["orig"] for o in out}]
+    done = interface_decisions([{"key": d["orig"], "lot": d.get("lot")} for d in old], norm / "decisions.jsonl", "claude")
+    actuels = {s["orig"] for ss in segs.values() for s in ss}
+    gardees = [d for d in old if d["orig"] not in done and d["orig"] in actuels]
+    n = len(out)
+    out = gardees + out
     tmp = norm / "claude.jsonl.part"
     tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in out), encoding="utf-8")
     tmp.replace(norm / "claude.jsonl")
@@ -133,12 +162,56 @@ def import_(doc_id: str) -> tuple[int, list[str]]:
     from memory import Memory
     from decide_norm import norm_pairs
     write_etat(doc_id, Memory("*/norm/decisions.jsonl", "norm", norm_pairs))
+    return n, problems
+
+
+def export_ocr(doc_id: str) -> Path:
+    """Lignes du livre, dans l'ordre, avec leur texte actuel et la lecture de Qwen quand elle diffère :
+    qwen/pour_claude_ocr.tsv, à relire par Claude avant vous."""
+    import decide
+    import transcription
+    qdir = OUTPUT / doc_id / "qwen"
+    props = {c["line_id"]: c["proposal"] for c in decide.build_cases(doc_id)}
+    path = qdir / "pour_claude_ocr.tsv"
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        w.writerow(["line_id", "page", "texte", "qwen"])
+        for l in transcription.book_lines(doc_id):
+            w.writerow([l["id"], l["page"], l["text"].replace("\t", " "), props.get(l["id"], "").replace("\t", " ")])
+    return path
+
+
+def import_ocr(doc_id: str) -> tuple[int, list[str]]:
+    """Propositions et doutes de Claude sur l'OCR (qwen/claude_ocr_propositions.tsv : line_id, proposition,
+    remarque) -> qwen/claude_ocr.jsonl, à trancher dans la relecture de l'OCR. Un fichier sans proposition
+    note que la passe est faite."""
+    import transcription
+    qdir = OUTPUT / doc_id / "qwen"
+    lignes = {l["id"]: l for l in transcription.book_lines(doc_id)}
+    lot = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}"
+    out, problems = [], []
+    with (qdir / "claude_ocr_propositions.tsv").open(encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            lid, l = (row.get("line_id") or "").strip(), None
+            l = lignes.get(lid)
+            if l is None:
+                problems.append(f"{lid} : ligne inconnue")
+                continue
+            prop = " ".join((row.get("proposition") or "").split()) or l["text"]
+            note = " ".join((row.get("remarque") or "").split())
+            if prop == l["text"] and not note:
+                continue
+            out.append({"line_id": lid, "page": l["page"], "ocr": l["text"], "proposal": prop, "note": note, "lot": lot})
+    tmp = qdir / "claude_ocr.jsonl.part"
+    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in out), encoding="utf-8")
+    tmp.replace(qdir / "claude_ocr.jsonl")
+    set_request(doc_id, False)
     return len(out), problems
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["export", "import", "demandes"])
+    ap.add_argument("action", choices=["export", "import", "export-ocr", "import-ocr", "demandes"])
     ap.add_argument("--id")
     args = ap.parse_args()
     if args.action == "demandes":
@@ -148,7 +221,14 @@ def main():
         return
     if not args.id:
         ap.error("--id est requis pour export et import")
-    if args.action == "export":
+    if args.action == "export-ocr":
+        print(f"lignes à relire -> {export_ocr(args.id)}")
+    elif args.action == "import-ocr":
+        n, problems = import_ocr(args.id)
+        print(f"{n} propositions ou doutes de Claude sur l'OCR")
+        for p in problems:
+            print("  ignoré :", p)
+    elif args.action == "export":
         print(f"segments à relire -> {export(args.id)}")
     else:
         n, problems = import_(args.id)

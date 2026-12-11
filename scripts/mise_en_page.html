@@ -111,8 +111,8 @@ function dessiner(){
   $("zones").querySelectorAll(".zone").forEach(sec=>{const b=sec.dataset.b,i=P.blocs.findIndex(x=>x.id==b);
     sec.onmouseenter=()=>marquer(b);sec.onmouseleave=()=>marquer(SEL);
     sec.querySelector("[data-act=etiquette]").onchange=e=>op({op:"etiquette",bloc:b,label:e.target.value});
-    sec.querySelector("[data-act=supprimer]").onclick=()=>{const bl=P.blocs[i],n=bl.lignes.filter(l=>l.texte).length;
-     if(n&&!confirm(`Supprimer cette zone et son texte (${n} ligne${n>1?"s":""}) ? Le texte disparaîtra de la transcription.\n\nPour un tampon, une cote ou une note qu'il faut seulement ne pas afficher, choisissez plutôt une étiquette (StampZone, DigitizationArtefactZone…).`))return;
+    sec.querySelector("[data-act=supprimer]").onclick=async()=>{const bl=P.blocs[i],n=bl.lignes.filter(l=>l.texte).length;
+     if(n&&!await confirmer(`Supprimer cette zone et son texte (${n} ligne${n>1?"s":""}) ? Le texte disparaîtra de la transcription.\n\nPour un tampon, une cote ou une note qu'il faut seulement ne pas afficher, choisissez plutôt une étiquette (StampZone, DigitizationArtefactZone…).`))return;
      op({op:"supprimer",bloc:b})};
     const f=sec.querySelector("[data-act=fusionner-ok]");if(f)f.onclick=()=>{const d=sec.querySelector("[data-act=fusionner]").value;
      if(d)op({op:"fusionner",bloc:b,dans:d})};
@@ -147,7 +147,7 @@ document.addEventListener("keydown",e=>{if(e.target.tagName=="SELECT"||e.target.
 $("annuler").onclick=async()=>{const r=await fetch("annuler",{method:"POST",headers:{"X-Livre":ID},body:JSON.stringify({page:N})});
   if(!r.ok){msg(await r.text(),1);return}P=await r.json();N=P.page;
   msg(P.annule?`Annulé : ${P.annule.op} (page ${P.annule.page}).`:"Rien à annuler.");dessiner();alertes()};
-$("claude").onclick=async()=>{const n=prompt(`Qu'est-ce qui ne va pas sur la page ${N} ? (zones, ordre, lettrine, texte…)`,"");if(n===null)return;
+$("claude").onclick=async()=>{const n=await saisir(`Qu'est-ce qui ne va pas sur la page ${N} ? (zones, ordre, lettrine, texte…)`,"");if(n===null)return;
   const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"demander_claude",id:ID,raison:`mise en page p. ${N} : ${n.trim()||"à vérifier"}`})})).json();
   msg(r.erreur||r.message,!!r.erreur)};
 $("fini").onclick=async()=>{const r=await (await fetch("/action",{method:"POST",body:JSON.stringify({action:"page_terminee",id:ID})})).json();

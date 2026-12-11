@@ -345,3 +345,251 @@ def test_exemples_refaits_apres_correction():
     (esc / f"{doc}_page_001.jpg").unlink()  # page archivée : l'image de la ligne reste
     alto(100)
     assert exemples.rafraichir(doc)[0] == 1 and Image.open(img).size[0] == avant[0] + 200
+
+
+def test_relecture_ocr_toute_tranchee_ne_rouvre_pas_la_premiere_ligne():
+    """Tout tranché sans « Livre terminé » : l'interface se rouvrait sur la première ligne, comme si rien
+    n'était fait (2026-12-11). Elle montre un écran de fin, et le tableau dit « Terminer l'OCR »."""
+    import decide
+    import tableau
+    assert 'id="fini"' in decide.PAGE and 'id="finir"' in decide.PAGE
+    assert "$('cas').hidden=true;$('fini').hidden=false" in decide.PAGE
+    assert "Terminer l'OCR" in tableau.PAGE
+    # les raccourcis ne doivent pas écraser l'action de « Livre terminé » (bouton sans data-k)
+    assert "querySelectorAll('.btns button')" not in decide.PAGE
+
+
+def test_aucune_fenetre_du_navigateur():
+    """« Livre terminé » ne faisait rien dans le navigateur intégré : confirm() n'y est pas affiché et répond
+    « Annuler » (2026-12-11). Les interfaces passent par les fenêtres de dialogues.py."""
+    import re
+    from pathlib import Path
+    import decide
+    import decide_norm
+    import mise_en_page
+    import tableau
+    scripts = Path(decide.__file__).parent
+    for f in list(scripts.glob("*.py")) + list(scripts.rglob("*.html")) + list(scripts.rglob("*.js")):
+        if f.name != "dialogues.py":
+            assert not re.search(r"\b(confirm|prompt|alert)\(", f.read_text(encoding="utf-8")), f.name
+    for page in (decide.PAGE, decide_norm.PAGE, mise_en_page.PAGE, tableau.PAGE):
+        assert page.index("const confirmer=") < page.index("await confirmer(")
+
+
+def test_cadre_de_zone_corrige_et_rejoue(tmp_path, monkeypatch):
+    """Zones qui se chevauchent (Histoire ample, 2026-12-11) : le cadre corrigé survit à une page régénérée,
+    mais ne revient pas s'il a été refait depuis par une autre correction."""
+    import mise_en_page as M
+    monkeypatch.setattr(M, "OUTPUT", tmp_path)
+    monkeypatch.setattr(M, "_a_refaire", lambda d: None)
+    brut = ('<alto xmlns="http://www.loc.gov/standards/alto/ns-v4#"><Tags/><Layout><Page WIDTH="900" HEIGHT="900">'
+            '<PrintSpace><TextBlock ID="a" HPOS="0" VPOS="0" WIDTH="100" HEIGHT="500">'
+            '<Shape><Polygon POINTS="0 0 0 500 100 500 100 0"/></Shape>'
+            '<TextLine ID="l1" HPOS="0" VPOS="10" WIDTH="100" HEIGHT="50"/></TextBlock>'
+            '<TextBlock ID="b" HPOS="0" VPOS="200" WIDTH="100" HEIGHT="300">'
+            '<TextLine ID="l2" HPOS="0" VPOS="200" WIDTH="100" HEIGHT="50"/>'
+            '<TextLine ID="l3" HPOS="0" VPOS="300" WIDTH="100" HEIGHT="50"/></TextBlock>'
+            '</PrintSpace></Page></Layout></alto>')
+    p = M.page_path("d", 1)
+    p.parent.mkdir(parents=True)
+    p.write_text(brut, encoding="utf-8")
+
+    def cadre_de(i):
+        b = M._blocs(M.etree.parse(str(p)))[i]
+        assert b.find(f"{M.ALTO}Shape") is None
+        return [int(b.get(k)) for k in ("HPOS", "VPOS", "WIDTH", "HEIGHT")]
+
+    assert M.faire("d", {"op": "cadre", "bloc": "a", "box": [0, 0, 100, 190], "page": 1})
+    assert not M.faire("d", {"op": "cadre", "bloc": "a", "box": [0, 0, 100, 190], "page": 1})
+    assert cadre_de("a") == [0, 0, 100, 190]
+    p.write_text(brut, encoding="utf-8")
+    M.rejouer("d")
+    assert cadre_de("a") == [0, 0, 100, 190]
+    M.faire("d", {"op": "deplacer", "ligne": "l2", "vers": "a", "page": 1})
+    attendu = cadre_de("a")
+    assert attendu == [0, 10, 100, 240]
+    M.rejouer("d")
+    assert cadre_de("a") == attendu
+
+
+def test_decision_rattachee_meme_si_les_numeros_ont_change():
+    """2026-12-11 : mise en page et OCR corrigés ensemble ; le xml:id décalé ne doit pas faire perdre la décision."""
+    from apply_norm import correspondances
+    a, b = "qui ont fort fatigué les Reiftres: pour ce", "Et toute autre choſe que cela"
+    old = {"s1": a, "s2": b}
+    new = {"s1": "THE NEWBERRY", "s2": a.replace("Reiftres", "Reiſtres"), "s3": b}
+    assert correspondances(old, new, {a, b}) == {a: new["s2"]}
+    assert correspondances(old, {"s1": "tout à fait autre", "s3": b}, {a, b}) == {}
+
+
+def test_lignes_cote_a_cote_rangees_de_gauche_a_droite():
+    """2026-12-11 : « Signé, » (VPOS 1498) et « TARDIEV. » (VPOS 1497) : le pixel d'écart inversait les deux."""
+    from lxml import etree
+    from mise_en_page import ALTO, _ranger
+    def ligne(i, x, y):
+        return etree.Element(f"{ALTO}TextLine", ID=i, HPOS=str(x), VPOS=str(y), WIDTH="220", HEIGHT="100")
+    a, b = etree.Element(f"{ALTO}TextBlock"), etree.Element(f"{ALTO}TextBlock")
+    a.append(ligne("signe", 275, 1498)), b.append(ligne("nom", 694, 1497))
+    _ranger(a, b[0])
+    assert [l.get("ID") for l in a] == ["signe", "nom"]
+
+
+def test_note_manuscrite_dans_un_paragraphe_hors_du_texte_a_normaliser():
+    """2026-12-11 : le folio manuscrit « 338 », au saut de page, coupait la phrase ; il la suit, hors du texte."""
+    from lxml import etree
+    from tei_segments import T, segment_tree
+    from transcription import _fragments
+    r = etree.fromstring('<TEI xmlns="http://www.tei-c.org/ns/1.0"><text><body><p><lb/>noſtredicte ville de Char¬'
+                         '<pb/><note type="handwritten"><lb/>338</note><lb/>tres, en icelle</p></body></text></TEI>')
+    lus = []
+    segment_tree(r, "x", lambda ts: lus.extend(ts) or [(t, None) for t in ts])
+    assert lus == ["noſtredicte ville de Chartres, en icelle"]
+    assert _fragments(r.find(f".//{T('seg')}")) == ["noſtredicte ville de Char¬", "tres, en icelle"]
+
+
+# --- ordre de la chaîne : rien ne se publie sans avoir été relu (2026-12-11) ---
+
+def _livre_relu(tmp_path, monkeypatch, segs, qwen, decisions=(), fait=("tranche", "mise_en_page", "tei", "qwen_norm", "tranche_norm")):
+    import blocages, batch, claude_norm, decide_norm, qwen_norm
+    for m in (blocages, batch, claude_norm, decide_norm):
+        monkeypatch.setattr(m, "OUTPUT", tmp_path)
+    monkeypatch.setattr(claude_norm, "REQUESTS", tmp_path / "passes_claude.tsv")
+    monkeypatch.setattr(decide_norm, "_memory", lambda: None)
+    (tmp_path / "x" / "norm").mkdir(parents=True)
+    corps = "".join(f'<p><s><seg xml:id="x_s{i}"><orig>{o}</orig><reg>{r}</reg></seg></s></p>' for i, (o, r) in enumerate(segs))
+    (tmp_path / "x" / "x.tei.xml").write_text(
+        f'<TEI xmlns="http://www.tei-c.org/ns/1.0"><text><body>{corps}</body></text></TEI>', encoding="utf-8")
+    ecrire = lambda f, rows: (tmp_path / "x" / "norm" / f).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    ecrire("qwen.jsonl", qwen)
+    ecrire("decisions.jsonl", decisions)
+    batch.save_state("x", {"fait": {k: "2026-12-11 10:00 (0 s)" for k in fait}})
+    return tmp_path / "x" / "norm"
+
+
+_relu = lambda o, r: {"seg_id": "x_s0", "orig": o, "reg": r, "qwen": r, "cert": "high"}
+
+
+def test_phrase_changee_apres_relecture_revient_a_relire(tmp_path, monkeypatch):
+    """declarationdvro00henr : « & meſmes aux gens de guerre », corrigée après coup, n'apparaissait nulle part."""
+    import blocages, claude_norm, decide_norm
+    norm = _livre_relu(tmp_path, monkeypatch, [("le roy", "le roi"), ("&amp; meſmes", "et mêmes")], [_relu("le roy", "le roi")])
+    assert [(c["key"], c["src"]) for c in decide_norm.build_cases("x", None)] == [("& meſmes", "changé")]
+    assert [s["orig"] for s in claude_norm.current_text("x")] == ["le roy", "& meſmes"]
+    assert blocages.blocages("x") == ["1 cas à trancher dans la relecture de la normalisation"]
+    d = {"key": "& meſmes", "decision": "accept", "base": "et mêmes", "text": "et mêmes", "pairs": [], "passe": "qwen", "src": "changé"}
+    (norm / "decisions.jsonl").write_text(json.dumps(d) + "\n", encoding="utf-8")
+    assert blocages.blocages("x") == []
+
+
+def test_phrase_de_reprise_montree_meme_si_qwen_est_d_accord(tmp_path, monkeypatch):
+    import decide_norm
+    _livre_relu(tmp_path, monkeypatch, [("le roy", "le roi")], [dict(_relu("le roy", "le roi"), reprise=True)])
+    assert [c["src"] for c in decide_norm.build_cases("x", None)] == ["changé"]
+
+
+def test_publication_refusee_tant_qu_il_reste_a_faire(tmp_path, monkeypatch):
+    import pytest
+    import batch, blocages, claude_norm, publier, transcription
+    _livre_relu(tmp_path, monkeypatch, [("le roy", "le roi")], [_relu("le roy", "le roi")])
+    assert blocages.blocages("x") == []
+    claude_norm.set_request("x", True)
+    batch.save_state("x", {"fait": {"tranche": "1", "tei": "1", "qwen_norm": "1"}, transcription.FLAG: "2026-12-11 11:00"})
+    reste = " ; ".join(blocages.blocages("x"))
+    for mot in ("mise en page", "TEI à refaire", "demande à Claude", "notée terminée"):
+        assert mot in reste
+    monkeypatch.setattr(publier, "OUTPUT", tmp_path)
+    monkeypatch.setattr(publier.batch, "ecartes", lambda: {})
+    with pytest.raises(publier.Refus, match="il reste à faire"):
+        publier.publier("x", ustc=1, corpus=tmp_path / "corpus")
+
+
+def test_doute_et_nouvelle_proposition_de_claude_sont_des_cas(tmp_path, monkeypatch):
+    """Un doute (sans autre texte) et une nouvelle proposition sur une phrase déjà tranchée restent à trancher."""
+    import claude_norm, decide_norm
+    d = {"key": "le roy", "decision": "kept", "base": "le roi", "text": "le roi", "pairs": [], "passe": "claude"}
+    norm = _livre_relu(tmp_path, monkeypatch, [("le roy", "le roi")], [_relu("le roy", "le roi")], [d])
+    (norm / "claude_propositions.tsv").write_text(
+        "seg_id\torigine\tproposition\tremarque\tpage\nx_s0\tle roy\tle roi\tdoute : « roy » ou « loy » ?\t3\n", encoding="utf-8")
+    assert claude_norm.import_("x") == (1, [])
+    cas = decide_norm.claude_cases("x")
+    assert cas[0]["page"] == 3 and decide_norm.interface_decisions(cas, norm / "decisions.jsonl", "claude") == {}
+    assert json.loads((norm / "etat.json").read_text())["claude"] == 1
+    with (norm / "decisions.jsonl").open("a") as fh:
+        fh.write(json.dumps(dict(d, lot=cas[0]["lot"])) + "\n")
+    assert list(decide_norm.interface_decisions(cas, norm / "decisions.jsonl", "claude")) == ["le roy"]
+
+
+def test_doute_de_claude_sur_l_ocr_a_trancher_meme_si_la_ligne_l_etait():
+    import decide
+    cas = [{"line_id": "a", "lot": "L2"}, {"line_id": "b"}]
+    done = {"a": {"decision": "accept"}, "b": {"decision": "accept"}}
+    assert list(decide.tranchees(cas, done)) == ["b"]
+    assert list(decide.tranchees(cas, dict(done, a={"decision": "edit", "lot": "L2"}))) == ["a", "b"]
+
+
+def test_phrase_tranchee_lors_d_une_passe_claude_precedente_ne_revient_pas_chez_qwen(tmp_path, monkeypatch):
+    # 2026-12-11, Lettre de Montalte : une deuxième passe Claude remplaçait claude.jsonl, et 7 phrases déjà
+    # tranchées lors de la première redevenaient des « cas à trancher » de la relecture de Qwen
+    import decide_norm
+    d = tmp_path / "livre" / "norm"
+    d.mkdir(parents=True)
+    (d / "claude.jsonl").write_text("", encoding="utf-8")
+    (d / "decisions.jsonl").write_text(json.dumps({"key": "vn", "decision": "accept", "passe": "claude", "text": "un"}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(decide_norm, "OUTPUT", tmp_path)
+    monkeypatch.setattr(decide_norm, "build_cases", lambda *a: [{"key": "vn"}, {"key": "iour"}])
+    monkeypatch.setattr(decide_norm, "claude_cases", lambda *a: [])
+    assert [c["key"] for c in decide_norm.qwen_cases("livre", None)] == ["iour"]
+
+
+def test_relecture_de_la_normalisation_en_une_seule_liste(tmp_path, monkeypatch):
+    # 2026-12-11, Arrêt de Rouen : les phrases changées et les propositions de Claude étaient dans deux listes ;
+    # la seconde apparaissait quand on croyait avoir fini, après une offre de redemander la passe déjà faite
+    import blocages, decide_norm
+    norm = _livre_relu(tmp_path, monkeypatch, [("le roy", "le roi"), ("la loy", "la loi")],
+                       [_relu("le roy", "le roi")], [])
+    (norm / "claude.jsonl").write_text(json.dumps(
+        {"seg_id": "x_s0", "orig": "le roy", "base": "le roi", "proposal": "le Roi", "note": "", "lot": "L1"}) + "\n", encoding="utf-8")
+    class Mem:
+        counts = {}
+        def write_tsv(self): pass
+        def status(self, *a): return "new"
+        def hint(self, *a): return ""
+    monkeypatch.setattr(decide_norm, "_memory", Mem)
+    monkeypatch.setattr(decide_norm, "ecrire_exemples", lambda d: 0)
+    monkeypatch.setattr(decide_norm, "_books", {})
+    monkeypatch.setattr(decide_norm.transcription, "segment_lines", lambda d: {})
+    h = {"X-Livre": "x"}
+    j = json.loads(decide_norm.serve("x", "qwen", "GET", "/cases", h)[2])
+    assert [(c["key"], c["passe"]) for c in j["cases"]] == [("la loy", "qwen"), ("le roy", "claude")]
+    assert j["claude_fait"] and j["decisions"] == {}
+    assert json.loads(decide_norm.serve("x", "claude", "GET", "/cases", h)[2])["cases"] == j["cases"]
+    assert "2 cas à trancher dans la relecture de la normalisation, dont 1 proposition de Claude" in blocages.blocages("x")
+    for c in j["cases"]:
+        decide_norm.serve("x", "qwen", "POST", "/decide", h, json.dumps(
+            {"key": c["key"], "decision": "accept", "base": c["base"], "text": c["proposal"], "pairs": [],
+             "passe": c["passe"], "src": c["src"], "lot": c.get("lot")}).encode())
+    j = json.loads(decide_norm.serve("x", "qwen", "GET", "/cases", h)[2])
+    assert len(j["cases"]) == 2 and len(j["decisions"]) == 2  # rien de nouveau après la dernière décision
+    assert not any("cas à trancher" in b for b in blocages.blocages("x"))
+
+
+def test_proposition_de_claude_sur_une_phrase_deja_tranchee_reste_a_trancher(tmp_path, monkeypatch):
+    # 2026-12-11, Déclaration de 1589 : annoncée « 1 cas à trancher », mais affichée comme déjà tranchée
+    import decide_norm
+    d = {"key": "le roy", "decision": "accept", "base": "le roi", "text": "le roi", "pairs": [], "passe": "qwen"}
+    norm = _livre_relu(tmp_path, monkeypatch, [("le roy", "le roi")], [_relu("le roy", "le roi")], [d])
+    (norm / "claude.jsonl").write_text(json.dumps(
+        {"seg_id": "x_s0", "orig": "le roy", "base": "le roi", "proposal": "le Roi", "note": "", "lot": "L1"}) + "\n", encoding="utf-8")
+    cas, faites = decide_norm.liste_unique("x", [])
+    assert [c["key"] for c in cas] == ["le roy"] and faites == {}
+    cas, faites = decide_norm.liste_unique("x", [{"key": "le roy", "src": "qwen"}])
+    assert len(cas) == 1 and faites == {}
+
+
+def test_relecture_de_qwen_sautee(tmp_path, monkeypatch):
+    # 2026-12-11 : livre relu directement par Claude, sans trancher les cas de Qwen
+    import blocages, decide_norm
+    norm = _livre_relu(tmp_path, monkeypatch, [("le roy", "le roi"), ("la loy", "la loi")], [_relu("le roy", "le roi")])
+    assert blocages.blocages("x") == ["1 cas à trancher dans la relecture de la normalisation"]
+    (norm / decide_norm.SANS_QWEN).touch()
+    assert decide_norm.qwen_cases("x", None) == [] and blocages.blocages("x") == []

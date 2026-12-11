@@ -33,6 +33,7 @@ import unicodedata
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import dialogues
 import batch
 import transcription
 from decide import make_handler, units
@@ -60,6 +61,9 @@ def round_decisions(dec_path: Path, passe: str) -> dict:
 def interface_decisions(cases: list[dict], dec_path: Path, passe: str) -> dict:
     """Décisions montrées dans l'interface : un cas proposé par la propagation n'est tranché que par vous."""
     done = round_decisions(dec_path, passe)
+    if passe == "claude":  # une nouvelle proposition sur une phrase déjà tranchée lors d'une passe précédente
+        lots = {c["key"]: c.get("lot") for c in cases}  # est un nouveau cas
+        return {k: d for k, d in done.items() if k in lots and d.get("lot") == lots[k]}
     prop = {c["key"] for c in cases if c.get("src") == "mémoire"}
     return {k: d for k, d in done.items() if not (k in prop and d["decision"].startswith("auto"))}
 
@@ -76,7 +80,7 @@ def write_etat(doc_id: str, mem: Memory):
             "propagation": sum(1 for c in cases if c.get("src") == "mémoire" and c["key"] not in yours)}
     if (dec_path.parent / "claude.jsonl").exists():
         cl = claude_cases(doc_id)
-        cdone = round_decisions(dec_path, "claude")
+        cdone = interface_decisions(cl, dec_path, "claude")
         etat["claude"] = sum(1 for c in cl if c["key"] not in cdone)
         etat["claude_total"] = len(cl)
     tmp = dec_path.with_name(f"{ETAT}.{threading.get_ident()}.part")  # deux requêtes à la fois : un fichier chacune
@@ -189,17 +193,25 @@ def propagate(base: str, rules: list[tuple[str, str]]) -> tuple[str, list[tuple[
     return s.strip(), used
 
 
+# Fichier vide dans norm/ : pour ce livre, on saute la relecture de Qwen ; seules les propositions de Claude sont
+# à trancher (vos décisions déjà prises restent appliquées).
+SANS_QWEN = "sans_qwen"
+
+
 def qwen_cases(doc_id: str, mem: Memory | None) -> list[dict]:
     """Cas de la relecture de Qwen, moins ceux que la passe Claude a repris : un segment que vous n'avez pas
     tranché ici et sur lequel Claude a fait une proposition se tranche dans la passe Claude (livre où l'on
     saute la relecture de Qwen, comme un texte italien que M2M100 ne sait pas normaliser). Sinon, une
     décision prise ensuite ici remplacerait celle de la passe Claude."""
     cases = build_cases(doc_id, mem)
+    if (OUTPUT / doc_id / "norm" / SANS_QWEN).exists():  # relu directement par Claude : pas de cas de Qwen
+        return []
     if not (OUTPUT / doc_id / "norm" / "claude.jsonl").exists():
         return cases
     done = round_decisions(OUTPUT / doc_id / "norm" / "decisions.jsonl", "qwen")
     yours = {k for k, d in done.items() if not d["decision"].startswith("auto")}
-    claude = {c["key"] for c in claude_cases(doc_id)}
+    # … ou tranchée lors d'une passe Claude précédente, dont claude.jsonl ne garde plus la proposition
+    claude = {c["key"] for c in claude_cases(doc_id)} | set(round_decisions(OUTPUT / doc_id / "norm" / "decisions.jsonl", "claude"))
     return [c for c in cases if c["key"] in yours or c["key"] not in claude]
 
 
@@ -207,11 +219,53 @@ def claude_cases(doc_id: str) -> list[dict]:
     """Propositions de la passe Claude (norm/claude.jsonl, écrit par scripts/claude_norm.py)."""
     path = OUTPUT / doc_id / "norm" / "claude.jsonl"
     out = []
+    current = current_origs(doc_id)
     for d in read_jsonl(path) if path.exists() else []:
+        if current is not None and d["orig"] not in current:
+            continue  # phrase transcrite ou découpée autrement depuis
         out.append({"key": d["orig"], "seg_id": d["seg_id"], "orig": d["orig"], "base": d["base"],
                     "proposal": d["proposal"], "auto": None, "src": "claude",
                     "pairs": [list(p) for p in norm_pairs(d["base"], d["proposal"])],
-                    "hints": [f"Claude : {d['note']}"] if d.get("note") else [], "removed": []})
+                    "hints": [f"Claude : {d['note']}"] if d.get("note") else [], "removed": [],
+                    "lot": d.get("lot"), "page": d.get("page")})
+    return out
+
+
+def liste_unique(doc_id: str, qwen: list[dict]) -> tuple[list[dict], dict]:
+    """Tout ce qu'il y a à trancher pour ce livre, en une seule liste : cas de Qwen, phrases changées et
+    propositions de Claude. Séparées, la deuxième liste apparaissait quand on croyait avoir fini la première.
+    Chaque cas garde sa passe ; sur une même phrase, la proposition de Claude remplace le cas de Qwen."""
+    dec_path, claude = OUTPUT / doc_id / "norm" / "decisions.jsonl", claude_cases(doc_id)
+    pris = {c["key"] for c in claude}
+    qwen = [c for c in qwen if c["key"] not in pris]
+    cas = [dict(c, passe="qwen") for c in qwen] + [dict(c, passe="claude") for c in claude]
+    # une phrase reprise par Claude ne compte que tranchée dans sa passe : votre ancienne décision ne vaut pas pour elle
+    tranchees = {k: d for k, d in interface_decisions(qwen, dec_path, "qwen").items() if k not in pris}
+    return cas, {**tranchees, **interface_decisions(claude, dec_path, "claude")}
+
+
+def phrases_changees(doc_id: str) -> list[dict]:
+    """Phrases de la TEI que personne n'a relues : nées d'une correction (transcription, zones) faite après la
+    relecture de Qwen, donc absentes de qwen.jsonl. Sans cela, elles n'apparaîtraient dans aucune interface."""
+    tei = OUTPUT / doc_id / f"{doc_id}.tei.xml"
+    path = OUTPUT / doc_id / "norm" / "qwen.jsonl"
+    if not tei.exists() or not path.exists() or "qwen_norm" not in batch.load_state(doc_id).get("fait", {}):
+        return []  # normalisation pas encore faite (ou en cours) : Qwen verra ces phrases
+    vues = {d["orig"] for d in read_jsonl(path) if not d.get("reprise")}
+    dec = last_decisions(path.with_name("decisions.jsonl"))
+    out, pris = [], set()
+    for seg in etree.parse(str(tei)).getroot().iter(T("seg")):
+        o, reg = orig_text(seg), seg.find(T("reg"))
+        d = dec.get(o)
+        if o in vues or o in pris or reg is None or not re.search(r"\w", reg.text or ""):
+            continue
+        if d and not d["decision"].startswith("auto") and d.get("src") != "changé":
+            continue  # déjà tranchée par vous autrement
+        pris.add(o)
+        base = d["base"] if d and d.get("src") == "changé" else reg.text
+        out.append({"key": o, "seg_id": seg.get("{http://www.w3.org/XML/1998/namespace}id"), "orig": o, "base": base,
+                    "proposal": base, "auto": None, "src": "changé", "pairs": [], "removed": [],
+                    "hints": ["phrase changée par une correction : sa normalisation n'a pas encore été relue"]})
     return out
 
 
@@ -267,6 +321,13 @@ def build_cases(doc_id: str, mem: Memory | None) -> list[dict]:
                 cases.append(case)
             else:
                 cases[i] = case  # écarté d'office pour Qwen, mais vos corrections s'y appliquent
+    # phrases changées depuis : à relire, même quand il n'y a rien à proposer
+    by_key = {c["key"]: c for c in cases}
+    for c in phrases_changees(doc_id):
+        if c["key"] in by_key:
+            by_key[c["key"]]["auto"] = None
+        else:
+            cases.append(c)
     return cases
 
 
@@ -326,11 +387,11 @@ __NAV__
 <div id="ed" hidden><textarea id="inp" rows="2"></textarea><div class="bar">Entrée : enregistrer · Échap : annuler</div></div>
 <p class="aide"><kbd>A</kbd> accepter · <kbd>O</kbd> garder le texte du dessus · <kbd>E</kbd> éditer · <kbd>←</kbd><kbd>→</kbd> naviguer sans trancher · <kbd>N</kbd> prochain cas non tranché</p>
 <script>
-const post=async u=>{let r;try{r=await fetch(u.url||u,{method:'POST',headers:{'X-Livre':'__ID__'},body:u.body})}catch(e){alert('Le serveur ne répond pas (tableau de bord fermé ?) : rien n’a été enregistré. Relancez-le, puis rechargez cette page.');throw e}
- if(r.status===409){alert('Cette page est restée ouverte sur « __ID__ », mais l’interface sert maintenant un autre livre. Rien n’a été enregistré : rouvrez le livre depuis le tableau de bord.');throw new Error('autre livre')}
- if(!r.ok){alert('Erreur '+r.status+' du serveur : rien n’a été enregistré.');throw new Error(r.status)}return r};
-let C=[],D={},i=0,P='qwen',LG={},TRF='';
-const SRC={qwen:'Proposition (Qwen3.5)','mémoire':'Proposition (vos corrections, propagées)',claude:'Proposition (Claude)'};
+const post=async u=>{let r;try{r=await fetch(u.url||u,{method:'POST',headers:{'X-Livre':'__ID__'},body:u.body})}catch(e){avertir('Le serveur ne répond pas (tableau de bord fermé ?) : rien n’a été enregistré. Relancez-le, puis rechargez cette page.');throw e}
+ if(r.status===409){avertir('Cette page est restée ouverte sur « __ID__ », mais l’interface sert maintenant un autre livre. Rien n’a été enregistré : rouvrez le livre depuis le tableau de bord.');throw new Error('autre livre')}
+ if(!r.ok){avertir('Erreur '+r.status+' du serveur : rien n’a été enregistré.');throw new Error(r.status)}return r};
+let C=[],D={},i=0,CLF=false,LG={},TRF='';
+const SRC={qwen:'Proposition (Qwen3.5)','mémoire':'Proposition (vos corrections, propagées)',claude:'Proposition (Claude)','changé':'Phrase changée : garder ce texte, ou éditer'};
 const LAB={accept:'Acceptée',kept:'M2M100 gardé',kept_claude:'Texte actuel gardé',edit:'Éditée',auto_accept:'Acceptée par la mémoire',auto_reject:'Écartée d’office'};
 const $=id=>document.getElementById(id);
 function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
@@ -342,10 +403,11 @@ function diff(a,b){a=a.normalize('NFC').split(' ');b=b.normalize('NFC').split(' 
 function show(){if(!C.length){$('pos').textContent='Aucun cas.';return}
  const c=C[i],d=D[c.key],[o,p]=diff(c.base,c.proposal);
  $('pos').textContent=`${i+1} / ${C.length}`;$('meta').textContent=c.seg_id;
- $('mem').textContent=c.hints.map(h=>h.startsWith('Claude')?h:'mémoire : '+h).join(' · ');
+ $('mem').textContent=c.hints.map(h=>h.startsWith('Claude')?h:'mémoire : '+h).join(' · ').replace('mémoire : phrase changée','Phrase changée');
+ if(c.page){const a=document.createElement('a');a.href='../page/#p'+c.page;a.target='_blank';a.textContent='Ouvrir la page '+c.page+' dans la mise en page';$('mem').append(a)}
  $('rem').hidden=!c.removed.length;$('remS').textContent=`${c.removed.length} différence${c.removed.length>1?'s':''} écartée${c.removed.length>1?'s':''} d’office (retour à la graphie d’origine, déjà refusé…)`;
  $('remL').textContent=c.removed.join(' · ');
- $('plab').textContent=SRC[c.src||'qwen'];$('blab').textContent=P==='claude'?'Texte actuel (après vos décisions)':'Normalisation (M2M100)';
+ $('plab').textContent=SRC[c.src||'qwen'];$('blab').textContent=c.passe==='claude'?'Texte actuel (après vos décisions)':'Normalisation (M2M100)';
  $('orig').textContent=c.orig;showLines(c);$('base').innerHTML=o;$('prop').innerHTML=p;
  $('st').textContent=d?'tranché':'pas encore tranché';$('st').className='st '+(d?d.decision:'');
  const v=$('verdict');document.body.classList.toggle('tranche',!!d);
@@ -353,7 +415,7 @@ function show(){if(!C.length){$('pos').textContent='Aucun cas.';return}
  else{v.className='t verdict';v.textContent='Pas encore tranché : A, O ou E pour trancher, flèches pour passer'}
  const nd=C.filter(x=>D[x.key]).length;$('done').textContent=`${nd} / ${C.length} tranchés`;
  $('finish').className=nd>=C.length?'prim':'';$('ed').hidden=true}
-async function save(decision,text){const c=C[i];const r={key:c.key,seg_id:c.seg_id,decision,base:c.base,text,pairs:c.pairs,passe:P,src:c.src||'qwen'};
+async function save(decision,text){const c=C[i];const r={key:c.key,seg_id:c.seg_id,decision,base:c.base,text,pairs:c.pairs,passe:c.passe,src:c.src||'qwen',lot:c.lot||undefined};
  await post({url:'decide',body:JSON.stringify(r)});D[c.key]=r;show()}
 document.addEventListener('keydown',e=>{if(e.target.classList&&e.target.classList.contains('li')){
  if(e.key==='Enter'){e.preventDefault();saveLines()}else if(e.key==='Escape'){showLines(C[i])}return}
@@ -365,7 +427,7 @@ document.addEventListener('keydown',e=>{if(e.target.classList&&e.target.classLis
  else if(k==='n'){const j=C.findIndex((x,m)=>m>i&&!D[x.key]);const j0=j>=0?j:C.findIndex(x=>!D[x.key]);if(j0>=0){i=j0;show()}}
  else if(e.key==='ArrowRight'&&i<C.length-1){i++;show()}else if(e.key==='ArrowLeft'&&i>0){i--;show()}});
 const escA=s=>esc(s).replace(/"/g,'&quot;');
-const TRNOTE='Transcription corrigée : elle passera dans la TEI quand vous cliquerez sur « Refaire la TEI » dans le tableau de bord (Qwen n’est pas relancé, vos relectures restent faites).';
+const TRNOTE='Transcription corrigée : elle passera dans la TEI quand vous cliquerez sur « Refaire la TEI » dans le tableau de bord (Qwen n’est pas relancé ; seules les phrases changées reviendront à relire).';
 function showLines(c){const L=LG[c.key]||[];$('trd').hidden=!L.length;
  $('trS').textContent=`Lignes sur l’image (${L.length}) · corriger la transcription`+(TRF?' — transcription déjà corrigée, TEI à refaire':'');
  $('tr').innerHTML=L.map(l=>`<div class="ln"><img src="img/${encodeURIComponent(l.id)}" alt="" title="page ${l.page}"><span class="lt">${esc(l.text)}</span><input class="li" data-id="${escA(l.id)}" value="${escA(l.text)}" hidden></div>`).join('')
@@ -385,20 +447,21 @@ $('inp').addEventListener('input',fit);
 const press=k=>document.dispatchEvent(new KeyboardEvent('keydown',{key:k}));
 document.querySelectorAll('button[data-k]').forEach(b=>b.onclick=()=>{b.blur();press(b.dataset.k)});
 $('finish').onclick=async()=>{const left=C.filter(c=>!D[c.key]).length;
- if(!confirm(`Noter la normalisation de ce livre comme terminée ?${left?` (${left} cas non tranchés garderont ${P==='claude'?'le texte actuel':'M2M100'})`:''}\nLes décisions sont reportées dans la TEI.`))return;
+ if(!await confirmer(`Noter la normalisation de ce livre comme terminée ?${left?` (${left} cas non tranchés garderont le texte actuel)`:''}\nLes décisions sont reportées dans la TEI.`))return;
  const r=await (await post('finish')).json();
  $('finished').textContent=`Normalisation notée terminée : ${r.changed} segments modifiés dans la TEI.`;$('finish').blur();
- // après la relecture de Qwen : proposer une passe Claude (contresens que la relecture laisse passer : « est tué » pour « statué »…)
- if(P!=='claude'&&confirm('Demander une passe Claude sur ce livre ?\\nClaude relira toute la normalisation (contresens, mots coupés par l’OCR, noms propres) et vous proposera des corrections, à trancher ici comme celles de Qwen.\\nRien ne se fait avant que vous disiez à Claude « fais les demandes Claude ».')){
+ // si Claude n’a pas encore relu ce livre : le proposer (contresens que la relecture laisse passer : « est tué » pour « statué »…)
+ if(!CLF&&await confirmer('Demander une passe Claude sur ce livre ?\\nClaude relira toute la normalisation (contresens, mots coupés par l’OCR, noms propres) et vous proposera des corrections, à trancher ici comme celles de Qwen.\\nRien ne se fait avant que vous disiez à Claude « fais les demandes Claude ».')){
   const q=await (await fetch('/action',{method:'POST',body:JSON.stringify({action:'demander_claude',id:'__ID__'})})).json();
   $('finished').textContent+=' '+(q.erreur||'Passe Claude demandée.')}};
 const pick=(id,k)=>$(id).onclick=()=>{if(window.getSelection().isCollapsed&&$('ed').hidden)press(k)};
 pick('prop','a');pick('base','o');
-$('doute').onclick=async()=>{const c=C[i];if(!c)return;const n=prompt('Votre doute sur ce segment (facultatif) :','');if(n===null)return;
+$('doute').onclick=async()=>{const c=C[i];if(!c)return;const n=await saisir('Votre doute sur ce segment (facultatif) :','');if(n===null)return;
  const r=await (await fetch('/action',{method:'POST',body:JSON.stringify({action:'demander_claude',id:'__ID__',raison:`normalisation ${c.seg_id||''} « ${c.orig.slice(0,40)}… »${n.trim()?' : '+n.trim():''}`})})).json();
- alert(r.erreur||r.message)};
-fetch('cases').then(r=>r.json()).then(j=>{C=j.cases;D=j.decisions;P=j.passe;LG=j.lignes||{};TRF=j.transcription||'';if(P==='claude')document.title='Passe Claude — '+document.title;if(j.finished)$('finished').textContent='Normalisation notée terminée le '+j.finished+'. Une nouvelle décision la rouvre.';i=Math.max(0,C.findIndex(c=>!D[c.key]));show()});
+ avertir(r.erreur||r.message)};
+fetch('cases').then(r=>r.json()).then(j=>{C=j.cases;D=j.decisions;CLF=j.claude_fait;LG=j.lignes||{};TRF=j.transcription||'';if(j.finished)$('finished').textContent='Normalisation notée terminée le '+j.finished+'. Une nouvelle décision la rouvre.';i=Math.max(0,C.findIndex(c=>!D[c.key]));show()});
 </script></html>"""
+PAGE = dialogues.installer(PAGE)
 
 
 def write_auto(dec_path: Path, cases: list[dict]) -> int:
@@ -441,24 +504,22 @@ def serve(doc_id: str, passe: str, method: str, path: str, headers, body: bytes 
         if path == "/":
             if not (dec_path.parent / "qwen.jsonl").exists():
                 return 404, "text/plain", "normalisation pas encore relue par Qwen".encode()
-            if passe == "claude" and not claude_cases(doc_id):
-                return 404, "text/plain", "pas de passe Claude pour ce livre".encode()
             return 200, "text/html; charset=utf-8", PAGE.replace("__NAV__", nav).replace("__ID__", doc_id).encode()
         if path == "/cases":  # à chaque chargement : la propagation tient compte de vos dernières décisions
             with lock:
                 mem = _memory()
-                if passe == "claude":
-                    bk["cases"] = claude_cases(doc_id)
-                else:
-                    bk["cases"] = qwen_cases(doc_id, mem)
-                    write_auto(dec_path, bk["cases"])
-                    if not bk["backfill"]:
-                        ecrire_exemples(doc_id)
-                        bk["backfill"] = True
-                cases = bk["cases"]
+                qwen = qwen_cases(doc_id, mem)
+                write_auto(dec_path, qwen)
+                if not bk["backfill"]:
+                    ecrire_exemples(doc_id)
+                    bk["backfill"] = True
+                # /norm/ et /claude/ montrent la même liste
+                cases, decisions = liste_unique(doc_id, qwen)
+                bk["cases"] = cases
                 lignes = transcription.segment_lines(doc_id)
                 etat_livre = batch.load_state(doc_id)
-                out = {"cases": cases, "decisions": interface_decisions(cases, dec_path, passe), "passe": passe,
+                out = {"cases": cases, "decisions": decisions, "passe": passe,
+                       "claude_fait": (dec_path.parent / "claude.jsonl").exists(),
                        "finished": etat_livre.get("fait", {}).get(batch.NORM_HUMAN, "")[:16],
                        "lignes": {c["key"]: lignes.get(c["key"], []) for c in cases},
                        "transcription": etat_livre.get(transcription.FLAG, "")}
@@ -513,7 +574,7 @@ def main():
         cases = claude_cases(args.id)
         if not cases:
             raise SystemExit(f"Pas de passe Claude pour {args.id} (output/{args.id}/norm/claude.jsonl absent ou vide).")
-        done = round_decisions(dec_path, "claude")
+        done = interface_decisions(cases, dec_path, "claude")
         print(f"passe Claude : {len(cases)} propositions, {sum(c['key'] not in done for c in cases)} à trancher "
               f"-> http://localhost:{args.port}")
     else:

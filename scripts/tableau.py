@@ -24,12 +24,14 @@ from urllib.parse import quote, unquote, urlparse
 
 import pandas as pd
 
+import dialogues
 import batch
 import claude_norm
 import decide
 import decide_norm
 import essai_exemples_norm
 import mise_en_page
+import blocages
 import publier
 import transcription
 import sauvegarder
@@ -188,7 +190,8 @@ def read_json(path: Path) -> dict:
         return {}
 
 
-def book_state(doc_id: str, pages: int | None, publies: dict | None = None) -> dict:
+def book_state(doc_id: str, pages: int | None, publies: dict | None = None,
+               demandes: dict | None = None) -> dict:
     out = OUTPUT / doc_id
     st = batch.load_state(doc_id)
     fait, err = st.get("fait", {}), st.get("erreurs", {})
@@ -202,7 +205,11 @@ def book_state(doc_id: str, pages: int | None, publies: dict | None = None) -> d
             "norm_etat": read_json(out / "norm" / "etat.json"),
             "tei": (out / f"{doc_id}.tei.xml").exists(), "onedrive": out.is_symlink(),
             "transcription": st.get(transcription.FLAG, ""),
-            "publie": publies.get(doc_id) if publies else None}
+            "publie": (ident := publies.get(doc_id) if publies else None),
+            # TEI refaite depuis la publication : la version en ligne est l'ancienne
+            "a_republier": bool(ident) and _mtime(out / f"{doc_id}.tei.xml") > _mtime(publier.tei_dir() / f"{ident}.xml"),
+            "claude_ocr": (out / "qwen" / "claude_ocr.jsonl").exists(),
+            "bloque": blocages.blocages(doc_id, frais=False, demandes=demandes) if "qwen" in fait else []}
 
 
 TEI_SECS_PER_PAGE = 7.5  # make_tei n'écrit rien en cours de route : durée estimée (Histoire : 114 p. en 14 min)
@@ -288,10 +295,11 @@ def state() -> dict:
         publies = publier.registre()
     except Exception:  # noqa: BLE001  (une TEI publiée illisible ne doit pas bloquer le tableau)
         publies = {}
+    demandes = claude_norm.requests()
     for r in catalogue():
         if r["doc_id"] and r["doc_id"] not in books:
             cur = run.get(r["doc_id"], [])
-            books[r["doc_id"]] = dict(book_state(r["doc_id"], r["pages"], publies), en_cours=cur,
+            books[r["doc_id"]] = dict(book_state(r["doc_id"], r["pages"], publies, demandes), en_cours=cur,
                                       ocr_etat=_ocr["etats"].get(r["doc_id"]))
             if cur:
                 step = [s for s in COLUMNS if s in cur][-1]
@@ -372,7 +380,7 @@ def refresh_ocr_states() -> None:
         if "qwen" not in f or batch.HUMAN in f:
             continue
         q = out / d / "qwen"
-        key = (_mtime(q / f"{decide.MODEL}.jsonl"), _mtime(q / "decisions.jsonl"))
+        key = (_mtime(q / f"{decide.MODEL}.jsonl"), _mtime(q / "decisions.jsonl"), _mtime(q / "claude_ocr.jsonl"))
         if _ocr["keys"].get(d) == key and d in _ocr["etats"]:
             etats[d] = _ocr["etats"][d]
             continue
@@ -386,8 +394,33 @@ def refresh_ocr_states() -> None:
     _ocr["etats"] = etats
 
 
+_norm_vus: set[str] = set()
+
+
+def refresh_norm_states() -> None:
+    """Recompte les cas de normalisation des livres dont la TEI (ou la relecture de Qwen, de Claude) a changé
+    depuis le dernier compte : les phrases changées par une correction doivent réapparaître dans « À vous »."""
+    mem = None
+    for q in sorted(OUTPUT.glob("*/norm/qwen.jsonl")):
+        d = q.parent.parent.name
+        sources = max(_mtime(p) for p in (q, q.with_name("claude.jsonl"), q.with_name("decisions.jsonl"),
+                                          OUTPUT / d / f"{d}.tei.xml"))
+        if d in _norm_vus and sources <= _mtime(q.with_name(decide_norm.ETAT)):
+            continue
+        mem = mem or decide_norm._memory()
+        try:
+            decide_norm.write_etat(d, mem)
+            _norm_vus.add(d)
+        except Exception as e:  # noqa: BLE001
+            print(f"avancement de la normalisation de {d} : {e}")
+
+
 def ocr_worker() -> None:
     while True:
+        try:
+            refresh_norm_states()
+        except Exception as e:  # noqa: BLE001
+            print("avancement de la normalisation :", e)
         try:
             refresh_ocr_states()
         except Exception as e:  # noqa: BLE001
@@ -592,8 +625,11 @@ def act(action: str, doc_id: str | None, reason: str | None = None, n: int | Non
         # reason : point précis (une page, un segment, un doute) ; sans : passe complète sur la normalisation
         if (OUTPUT / doc_id / "norm" / "qwen.jsonl").exists():
             claude_norm.export(doc_id)
+        elif "qwen" in batch.load_state(doc_id).get("fait", {}):  # avant la TEI : l'OCR et les zones
+            claude_norm.export_ocr(doc_id)
+            reason = reason or "relecture de l'OCR et des zones"
         elif not reason:
-            return {"erreur": "Pas encore de normalisation pour ce livre : précisez ce que Claude doit regarder."}
+            return {"erreur": "L'OCR de ce livre n'est pas encore fait : précisez ce que Claude doit regarder."}
         claude_norm.set_request(doc_id, True, reason)
         suite = ("Claude corrigera la page quand vous lui direz « fais les demandes Claude » (rien ne se fait avant)."
                  if (reason or "").startswith("mise en page") else
@@ -796,20 +832,21 @@ function phase(r,b,P){const f=b.fait;
  if(P.k==="rpage"){if(f.mise_en_page)return["f","Mise en page relue le "+f.mise_en_page];if(!f.tranche)return["","Mise en page : après la relecture de l'OCR"];
   return["h","Mise en page à relire (zones, strophes, lignes hors zone), avant la TEI"]}
  if(!f.qwen_norm)return["","Relecture de la normalisation : après la normalisation"];
- const e=b.norm_etat||{},t=e.a_vous!==undefined?` (${e.par_vous} / ${e.a_vous} cas)`:"";
+ const e=b.norm_etat||{},t=e.a_vous!==undefined?` (${ncas(e).join(" / ")} cas)`:"";
  if(!npend(b))return["f","Relecture de la normalisation terminée le "+f.tranche_norm+t];
- return[e.par_vous?"p":"h",(f.tranche_norm?"Nouvelles propositions (vos corrections propagées)":e.par_vous?"Relecture de la normalisation commencée":"Relecture de la normalisation à faire")+t]}
+ return[e.par_vous?"p":"h",(f.tranche_norm?"Normalisation : nouveaux cas à trancher":e.par_vous?"Relecture de la normalisation commencée":"Relecture de la normalisation à faire")+t]}
 function statut(r,b){const id=r.doc_id,f=b.fait,E=Object.keys(b.erreurs).filter(k=>!f[k]);
  const qn=S.file.attente.findIndex(j=>j.id===id);
- if(b.en_cours.length){const P=PH.find(P=>P.steps&&P.steps.some(k=>b.en_cours.includes(k)));return["r","en cours : "+(P?P.lab:b.en_cours.join(", "))]}
+ if(b.en_cours.length){const P=PH.find(P=>P.steps&&P.steps.some(k=>b.en_cours.includes(k)));return["r","en cours : "+(b.en_cours.length===1&&b.en_cours[0]==="tei"&&f.qwen_norm?"TEI refaite (vos corrections d'OCR), sans relancer la normalisation":P?P.lab:b.en_cours.join(", "))]}
  if(qn>=0)return["q",`en file d'attente, n° ${qn+1}`];
  if(E.length)return["e","erreur : "+E.map(k=>STEPLAB[k]).join(", ")];
  if(f.qwen&&!f.tranche){const e=b.ocr_etat;return["h","à vous : relecture de l'OCR"+(e?` (${e.par_vous} / ${e.a_vous})`:"")]}
  if(f.tranche&&!f.mise_en_page)return["h","à vous : mise en page"];
- if(npend(b)){const e=b.norm_etat||{};return["h","à vous : relecture de la normalisation"+(e.a_vous!==undefined?` (${e.par_vous} / ${e.a_vous})`:"")]}
- const c=b.norm_etat||{};if(c.claude>0)return["h",`à vous : propositions de Claude (${c.claude_total-c.claude} / ${c.claude_total})`];
+ if(npend(b)){const e=b.norm_etat||{};return["h","à vous : relecture de la normalisation"+(e.a_vous!==undefined?` (${ncas(e).join(" / ")})`:"")]}
  if(b.transcription)return["h","à vous : transcription corrigée, TEI à refaire"];
- if(f.tranche_norm)return["f","terminé"+(b.onedrive?" · sur OneDrive":"")];
+ if(S.claude_demandes[id]!==undefined&&f.qwen_norm)return["w","Claude demandé"];
+ if(b.publie&&b.a_republier)return["h","à vous : republier (TEI changée depuis la publication)"];
+ if(f.tranche_norm)return["f",(b.publie?"publié":"terminé")+(b.onedrive?" · sur OneDrive":"")];
  if(f.tranche)return["","prêt : TEI et normalisation à calculer"];
  if(f.images)return["",f.qwen?"":"prêt à calculer (hors ligne)"];
  if(b.images_partielles)return["",`images en partie (${b.images_partielles} / ${r.pages??"?"})`];
@@ -821,9 +858,10 @@ function etapes(r,b){if(!b)return `<span class="id">${esc(r.manifeste)}</span>`;
  const extra=(e.claude_total?` <span class="mini ${e.claude?"h":"f"}" title="Passe Claude : ${e.claude?e.claude+" propositions à trancher":"toutes tranchées"}">Claude</span>`:d!==undefined?` <span class="mini w" title="Demandé à Claude le ${esc(d)} : ${esc(((S.claude_precisions||{})[r.doc_id]||[]).join("\n")||"passe complète")}">Claude demandé</span>`:"")
   +(b.onedrive?` <span class="mini f" title="Envoyé sur OneDrive">OneDrive</span>`:"");
  return `<div class="segs">${segs}</div><div class="st ${c}">${esc(t)}${extra}</div>${bar(b)}`}
-// relecture de Qwen en attente : des cas restent à trancher, ou le livre n'est pas noté terminé (sauf si des
-// propositions de Claude attendent : elles passent alors avant, et leur interface a aussi « Livre terminé »)
-function npend(b){const e=b.norm_etat||{};return !!b.fait.qwen_norm&&(e.a_vous>e.par_vous||(!b.fait.tranche_norm&&!(e.claude>0)))}
+// relecture de la normalisation en attente : des cas restent à trancher, ou le livre n'est pas noté terminé
+// une seule liste à trancher : cas de Qwen, phrases changées et propositions de Claude (decide_norm.liste_unique)
+function npend(b){const e=b.norm_etat||{};return !!b.fait.qwen_norm&&(e.a_vous>e.par_vous||e.claude>0||!b.fait.tranche_norm)}
+function ncas(e){const t=e.claude_total||0;return[e.par_vous+t-(e.claude||0),e.a_vous+t]}
 function dur(s){if(s>=48*3600)return Math.round(s/86400)+" jours de calcul";s=Math.round(s/60);return s<60?s+" min":Math.floor(s/60)+" h "+String(s%60).padStart(2,"0")}
 const BARLAB={images:"Téléchargement",ocr:"OCR",lettrines:"Lettrines",qwen:"Relecture par Qwen",tei:"TEI",qwen_norm:"Normalisation par Qwen",archive:"Envoi OneDrive"};
 function bar(b){const a=b.avance;if(!a)return"";const L=BARLAB[a.etape]||a.etape;
@@ -836,27 +874,33 @@ function nextAct(id,b){const f=b.fait,e=b.norm_etat||{};const qpos=S.file.attent
  if(S.ecartes[id]!==undefined)return["reintegrer","Réintégrer","Remettre ce livre dans le corpus",0];
  if(b.en_cours.length)return b.en_cours.some(k=>k!=="images")?["stopper","Arrêter","Arrêter le calcul sur ce livre ; « Traiter » le reprendra où il en était",0]:null;
  if(qpos>=0)return["retirer","Retirer de la file","Retirer ce livre de la file d'attente",0];
- if(f.qwen&&!f.tranche)return["decide_ocr",b.dec_ocr_vous?"Reprendre l'OCR":"Relire l'OCR","À vous : relire les propositions de Qwen",1];
+ // Claude passe avant vous (OCR et zones, puis normalisation) ; vous pouvez toujours vous en passer (bouton à côté)
+ const dem=S.claude_demandes[id],attente=["","Claude demandé","Demandé à Claude le "+dem+" : dites-lui « fais les demandes Claude » ; ses propositions apparaîtront dans la relecture",-1];
+ if(f.qwen&&!f.tranche){const e=b.ocr_etat;
+  if(dem!==undefined)return attente;
+  if(!b.claude_ocr&&!b.dec_ocr_vous)return["claude_livre","Relecture par Claude","Claude relit d'abord l'OCR et les zones ; vous trancherez ensuite ses propositions avec celles de Qwen",1];
+  if(e&&e.a_vous>0&&e.par_vous>=e.a_vous)return["decide_ocr","Terminer l'OCR","Toutes les lignes sont tranchées : cliquer « Livre terminé » dans la relecture",1];
+  return["decide_ocr",b.dec_ocr_vous?"Reprendre l'OCR":"Relire l'OCR","À vous : relire les propositions de Qwen",1]}
  if(f.tranche&&!f.mise_en_page)return["decide_page","Relire la mise en page","À vous : vérifier les zones page par page, avant la TEI",1];
- if(npend(b))return["decide_norm",e.par_vous?"Reprendre la norm.":"Relire la norm.","À vous : relire la normalisation",1];
- if(e.claude)return["decide_claude","Propositions Claude","À vous : trancher les propositions de Claude",1];
- if(b.transcription)return["tei_transcription","Refaire la TEI","Transcription corrigée pendant la normalisation (le "+b.transcription+") : la reporter dans la TEI, sans relancer Qwen ni rouvrir vos relectures",1];
+ if(b.transcription)return["tei_transcription","Refaire la TEI","Transcription ou zones corrigées (le "+b.transcription+") : les reporter dans la TEI ; les phrases changées reviendront à relire",1];
+ if(dem!==undefined&&f.qwen_norm)return attente;
+ if(f.qwen_norm&&e.claude_total===undefined&&!e.par_vous&&!f.tranche_norm)return["claude_livre","Relecture par Claude","Claude relit d'abord toute la normalisation (contresens, mots coupés, noms propres) ; vous trancherez ensuite ses propositions avec celles de Qwen",1];
+ if(npend(b))return["decide_norm",e.par_vous?"Reprendre la norm.":"Relire la norm.","À vous : relire la normalisation"+(e.claude?" (avec "+e.claude+" proposition"+(e.claude>1?"s":"")+" de Claude)":""),1];
  if(!f.images&&!S.reseau)return["","Traiter","Hors ligne : les images de ce livre ne sont pas encore téléchargées. Il faut Internet pour le traiter.",-1];
  if(!f.qwen||(f.tranche&&!f.qwen_norm))return["traiter","Traiter",f.images?"Faire maintenant tout ce qui reste pour ce livre":"Télécharger les images puis faire tout ce qui reste pour ce livre",1];
- if(b.tei&&f.tranche_norm&&!b.publie&&!npend(b)&&!(e.claude>0)){
-  // relecture complète faite : d'abord une passe Claude (si aucune n'a été faite), puis publier
-  if(S.claude_demandes[id]!==undefined)return["","Claude demandé","Passe Claude demandée le "+S.claude_demandes[id]+" : dites à Claude « fais les demandes Claude » ; ses propositions apparaîtront ici",-1];
-  if(!e.claude_total)return["claude_livre","Relecture par Claude","Votre relecture est faite : Claude relit toute la normalisation (contresens, mots coupés, noms propres) ; vous tranchez ses propositions, puis vous publiez",1];
-  return["publier","Publier","Livre terminé : copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)",1]}
+ if(b.tei&&f.tranche_norm&&!b.bloque.length&&(!b.publie||b.a_republier)){
+  if(!b.publie&&e.claude_total===undefined)return["claude_livre","Relecture par Claude","Claude n'a pas encore relu ce livre : il le fait, vous tranchez ses propositions, puis vous publiez",1];
+  return["publier",b.publie?"Republier":"Publier",b.publie?"La TEI a changé depuis la publication":"Livre entièrement relu : copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)",1]}
  return null}
 // livre publié sans rien en attente (relecture, propositions de Claude, demande, TEI à refaire, calcul) : ligne grisée
-function fini(id,b){return !!(b&&b.publie&&!nextAct(id,b)&&!b.transcription&&!npend(b)&&!((b.norm_etat||{}).claude>0)&&S.claude_demandes[id]===undefined&&!b.en_cours.length)}
+function fini(id,b){return !!(b&&b.publie&&!nextAct(id,b)&&!b.bloque.length&&S.claude_demandes[id]===undefined&&!b.en_cours.length)}
 function actBtn(id,n,cls){if(!n)return"";const[a,l,t,m]=n;const go=a==="publier"?`publier('${esc(id)}')`:a==="claude_livre"?`act('demander_claude','${esc(id)}')`:`act('${a}','${esc(id)}')`;
  return m<0?`<button class="main" disabled title="${esc(t)}">${l}</button>`:`<button class="${m?"main":cls||"sec"}" title="${esc(t)}" onclick="${go}">${l}</button>`}
 function acts(r,b){if(!b)return"";const id=r.doc_id;const nx=nextAct(id,b);
- // étape Claude proposée : publier reste possible sans elle
- if(nx&&(nx[0]==="claude_livre"||nx[1]==="Claude demandé"))return actBtn(id,nx)+` <button class="sec" title="Publier sans passe Claude" onclick="publier('${esc(id)}')">Publier</button> <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`;
- const cl=b.fait.tranche&&S.ecartes[id]===undefined?` <button class="sec" title="Demander à Claude de relire ce livre (passe complète) ou un point précis" onclick="demanderClaude('${esc(id)}')">Claude</button>`:"";
+ // étape Claude proposée : on peut relire tout de suite sans l'attendre
+ if(nx&&(nx[0]==="claude_livre"||nx[1]==="Claude demandé")){const f=b.fait,k=f.qwen&&!f.tranche?"ocr":f.qwen_norm&&npend(b)?"norm":"";
+  return actBtn(id,nx)+(k?` <button class="sec" title="Relire sans attendre Claude" onclick="act('decide_${k}','${esc(id)}')">Relire</button>`:"")+` <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`}
+ const cl=b.fait.qwen&&S.ecartes[id]===undefined?` <button class="sec" title="Demander à Claude de relire ce livre (passe complète) ou un point précis" onclick="demanderClaude('${esc(id)}')">Claude</button>`:"";
  return actBtn(id,nx)+cl+` <button class="sec" onclick="fiche('${esc(id)}')">fiche</button>`}
 function rank(r){const b=S.livres[r.doc_id];if(!b)return[1,3,0,r.pages??1e9];
  // avancement : nombre d'étapes faites (normalisation tranchée comprise), du plus avancé au moins avancé ; puis taille
@@ -888,8 +932,7 @@ function pile(){const L=[];
    note:b.en_cours.includes("qwen")?"Qwen relit encore ce livre":""})}
   if(f.tranche&&!f.mise_en_page)L.push({id,k:"page",lab:"Mise en page",a:"decide_page",fait:null,tot:null,note:""});
   if(npend(b)&&!(f.tranche&&!f.mise_en_page)){const e=b.norm_etat||{};L.push({id,k:"norm",lab:f.tranche_norm?"Normalisation (nouveau)":"Normalisation",a:"decide_norm",
-   fait:e.a_vous!==undefined?e.par_vous:null,tot:e.a_vous!==undefined?e.a_vous:null,note:""})}
-  const e=b.norm_etat||{};if(e.claude>0)L.push({id,k:"claude",lab:"Propositions Claude",a:"decide_claude",fait:e.claude_total-e.claude,tot:e.claude_total,note:""})}
+   fait:e.a_vous!==undefined?ncas(e)[0]:null,tot:e.a_vous!==undefined?ncas(e)[1]:null,note:e.claude?"dont "+e.claude+" de Claude":""})}}
  const started=x=>x.fait>0?0:1;
  return L.sort((x,y)=>started(x)-started(y)||pages(x.id)-pages(y.id)||x.id.localeCompare(y.id))}
 function vous(){const L=pile(),n0=L.filter(x=>x.fait>0).length;
@@ -932,7 +975,7 @@ function machine(){const F=S.file,cur=F.courant;let h="";
  $("essai").innerHTML=!E.total?"":E.fait>=E.total?`Essai « exemples pour Qwen » terminé : <a href="/essai/exemples-norm">comparer les propositions</a>`
   :`Essai « exemples pour Qwen » (normalisation) : ${E.fait} / ${E.total} segments relus`+(qd?" · dans la file":` · <button class="sec" onclick="essai()">mettre dans la file</button>`)
   +(E.fait?` · <a href="/essai/exemples-norm">résultats partiels</a>`:"")}
-function essai(){if(confirm("Mettre l'essai dans la file ?\nQwen relit 60 segments avec des exemples (≈ 10 à 15 min, calcul lourd) ; il passe quand son tour vient, comme un livre. Rien n'est modifié dans les livres."))act("essai_exemples_norm",null)}
+async function essai(){if(await confirmer("Mettre l'essai dans la file ?\nQwen relit 60 segments avec des exemples (≈ 10 à 15 min, calcul lourd) ; il passe quand son tour vient, comme un livre. Rien n'est modifié dans les livres."))act("essai_exemples_norm",null)}
 function header(){const b=Object.entries(S.livres).filter(([d])=>S.ecartes[d]===undefined).map(([,x])=>x),n=k=>b.filter(x=>x.fait[k]).length;
  $("disk").textContent=`Disque : ${S.disque} Go libres`;$("disk").className="pill "+(S.disque<15?"ko":"ok");
  $("net").textContent=S.reseau?"Réseau : oui":"Réseau : non (hors ligne)";$("net").className="pill "+(S.reseau?"ok":"ko");
@@ -947,33 +990,32 @@ function header(){const b=Object.entries(S.livres).filter(([d])=>S.ecartes[d]===
  $("clock").textContent="mis à jour à "+S.heure;vous();machine();
  document.documentElement.style.setProperty("--h",$("hd").offsetHeight+"px");document.documentElement.style.setProperty("--h2",$("tools").offsetHeight+"px")}
 async function load(){S=await (await fetch("/etat")).json();header();render();if(FID&&$("fiche").open)drawFiche()}
-async function act(a,id,extra){if(a==="archive"&&!confirm("Envoyer "+id+" sur OneDrive ?"))return;
- if(a==="arreter"&&!confirm("Vider la file et arrêter tous les calculs ?"))return;
- if(a==="stopper"&&!confirm("Arrêter le calcul sur "+id+" ?"))return;
+async function act(a,id,extra){if(a==="archive"&&!await confirmer("Envoyer "+id+" sur OneDrive ?"))return;
+ if(a==="arreter"&&!await confirmer("Vider la file et arrêter tous les calculs ?"))return;
+ if(a==="stopper"&&!await confirmer("Arrêter le calcul sur "+id+" ?"))return;
 
- let raison=null;if(a==="ecarter"){raison=prompt("Écarter "+id+" du corpus ? Il ne sera plus traité (on peut le réintégrer).\nRaison (facultatif) :","");if(raison===null)return}
+ let raison=null;if(a==="ecarter"){raison=await saisir("Écarter "+id+" du corpus ? Il ne sera plus traité (on peut le réintégrer).\nRaison (facultatif) :","");if(raison===null)return}
  if(a.startsWith("decide")){location.href=revUrl(a.slice(7),id);return}
  $("msg").textContent="…";
  const r=await (await fetch("/action",{method:"POST",body:JSON.stringify(Object.assign({action:a,id,raison},extra||{}))})).json();
  $("msg").textContent=r.erreur||r.message;setTimeout(load,1500)}
-function sauver(){if(confirm("Sauvegarder maintenant vers OneDrive ?\nDécisions, mémoire, listes de travail, Excel, données d'entraînement et code (pas les images ni les modèles)."))act("sauvegarder",null)}
-function demanderClaude(id){const n=prompt(`Demander à Claude de relire ${id}.\nLaissez vide pour une passe complète sur la normalisation, ou précisez le point à regarder (page, phrase, doute) :`,"");
+async function sauver(){if(await confirmer("Sauvegarder maintenant vers OneDrive ?\nDécisions, mémoire, listes de travail, Excel, données d'entraînement et code (pas les images ni les modèles)."))act("sauvegarder",null)}
+async function demanderClaude(id){const n=await saisir(`Demander à Claude de relire ${id}.\nLaissez vide pour une passe complète sur la normalisation, ou précisez le point à regarder (page, phrase, doute) :`,"");
  if(n===null)return;act("demander_claude",id,{raison:n.trim()||null})}
 async function publier(id){const r=T[id]||{},b=S.livres[id],extra={};
- if(b.publie){if(!confirm(`Republier ${id} sous ${b.publie} ?\nLa TEI publiée est remplacée par la TEI actuelle, nettoyée. L'identifiant ne change pas.`))return}
- else if(r.ustc){if(!confirm(`Publier ${id} sous l'identifiant ustc-${r.ustc} ?\nLa TEI nettoyée (sans note ni lien de secours de l'Excel) est copiée dans le dépôt du corpus. Un identifiant publié ne change plus.`))return}
- else{const u=prompt(`${id} n'a pas de n° USTC dans l'Excel.\nCherchez le livre sur ustc.ac.uk et saisissez son n°.\nLaissez vide s'il est absent de l'USTC : il recevra un numéro eschato-NNNN.\nUn identifiant publié ne change plus.`,"");if(u===null)return;
+ if(b.bloque.length){avertir(`Pas encore publiable :\n– ${b.bloque.join("\n– ")}`);return}
+ if(b.publie){if(!await confirmer(`Republier ${id} sous ${b.publie} ?\nLa TEI publiée est remplacée par la TEI actuelle, nettoyée. L'identifiant ne change pas.`))return}
+ else if(r.ustc){if(!await confirmer(`Publier ${id} sous l'identifiant ustc-${r.ustc} ?\nLa TEI nettoyée (sans note ni lien de secours de l'Excel) est copiée dans le dépôt du corpus. Un identifiant publié ne change plus.`))return}
+ else{const u=await saisir(`${id} n'a pas de n° USTC dans l'Excel.\nCherchez le livre sur ustc.ac.uk et saisissez son n°.\nLaissez vide s'il est absent de l'USTC : il recevra un numéro eschato-NNNN.\nUn identifiant publié ne change plus.`,"");if(u===null)return;
   const v=u.trim().replace(/^ustc[- ]?/i,"");
-  if(v){if(!/^\d+$/.test(v)){alert("N° USTC : des chiffres seulement.");return}extra.ustc=+v}
-  else{if(!confirm(`Confirmer que ${id} est absent de l'USTC ?\nIl sera publié sous un numéro eschato-NNNN, définitif.`))return;extra.hors_ustc=true}}
- const cl=(b.norm_etat||{}).claude||0;if(cl&&!confirm(`${cl} proposition(s) de Claude ne sont pas encore tranchées. Publier quand même ?`))return;
- if(!b.fait.tranche_norm&&!confirm("Vous n'avez pas encore tranché la normalisation de ce livre (le site l'indiquera « automatique »). Publier quand même ?"))return;
+  if(v){if(!/^\d+$/.test(v)){avertir("N° USTC : des chiffres seulement.");return}extra.ustc=+v}
+  else{if(!await confirmer(`Confirmer que ${id} est absent de l'USTC ?\nIl sera publié sous un numéro eschato-NNNN, définitif.`))return;extra.hors_ustc=true}}
  await act("publier",id,extra);
  if(!/^Non publié/.test($("msg").textContent))envoyerCorpus(true)}
 async function envoyerCorpus(apres){const c=(S&&S.corpus_a_envoyer)||{fichiers:[],commits:0};
  const q=apres?"Livre publié dans le dépôt du corpus (sur cet ordinateur).\n\nL'envoyer maintenant sur GitHub ?\n(TEI et catalogue seulement ; il faudra ensuite relancer le site : Actions → « Publier le site »)"
   :`Envoyer le dépôt du corpus sur GitHub ?\n${c.fichiers.length} fichier(s) à enregistrer, ${c.commits} enregistrement(s) en attente d'envoi.\n(Il faudra ensuite relancer le site : Actions → « Publier le site »)`;
- if(!confirm(q))return;await act("envoyer_corpus",null)}
+ if(!await confirmer(q))return;await act("envoyer_corpus",null)}
 function revUrl(k,id){return "/livre/"+encodeURIComponent(id)+"/"+k+"/"}
 // « Relecture suivante » des interfaces : première relecture de la pile, hors celle qu'on quitte
 function suivant(k,id){const x=pile().find(x=>!(x.id===id&&x.k===k));
@@ -1002,12 +1044,11 @@ function drawFiche(){const id=FID;if(!id||!S)return;const r=T[id]||{doc_id:id,ti
   f.qwen?A("decide_ocr","Relecture OCR","Ouvrir l'interface de décision OCR"):"",
   f.ocr?A("decide_page","Mise en page","Corriger les zones (étiquettes, strophes, lignes hors zone, ordre de lecture) page par page"):"",
   f.qwen_norm?A("decide_norm","Relecture norm.","Ouvrir l'interface de décision de la normalisation"):"",
-  en.claude_total?A("decide_claude","Propositions Claude","Ouvrir les propositions de Claude"):"",
-  b.transcription?A("tei_transcription","Refaire la TEI (corrections)","Reporter dans la TEI la transcription ou la mise en page corrigées, sans relancer Qwen ni rouvrir vos relectures"):"",
+  b.transcription?A("tei_transcription","Refaire la TEI (corrections)","Reporter dans la TEI la transcription ou la mise en page corrigées, sans relancer Qwen ; seules les phrases changées reviendront à relire"):"",
   S.claude_demandes[id]!==undefined?A("annuler_claude","Annuler la demande à Claude"):"",
   `<button title="Claude relira la normalisation (passe complète) ou le point que vous précisez ; vous trancherez ses propositions" onclick="demanderClaude('${esc(id)}')">Demander à Claude</button>`,
   f.tranche&&!b.en_cours.length?A("tei","Refaire la TEI","Régénérer la TEI et relire les segments changés"):"",
-  b.tei&&f.tranche&&!b.en_cours.length?`<button title="Copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)" onclick="publier('${esc(id)}')">${b.publie?"Republier ("+esc(b.publie)+")":"Publier"}</button>`:"",
+  b.tei&&f.tranche&&!b.en_cours.length?`<button ${b.bloque.length?"disabled ":""}title="${b.bloque.length?"Pas encore publiable : "+esc(b.bloque.join(" ; ")):"Copier la TEI nettoyée dans le dépôt du corpus (corpus-libelles)"}" onclick="publier('${esc(id)}')">${b.publie?"Republier ("+esc(b.publie)+")":"Publier"}</button>`:"",
   f.ocr&&!b.onedrive&&!b.en_cours.length?A("archive","Envoyer sur OneDrive","Libère de la place une fois envoyé"):"",
   `<button onclick="journal('${esc(id)}')">Journal</button>`,
   S.ecartes[id]!==undefined?A("reintegrer","Réintégrer"):(!b.en_cours.length?A("ecarter","Écarter du corpus","Il ne sera plus traité (réversible)"):"")].filter(Boolean).join(" ");
@@ -1017,11 +1058,12 @@ function drawFiche(){const id=FID;if(!id||!S)return;const r=T[id]||{doc_id:id,ti
   <div class="segs big2">${PH.map(P=>{const[c,t]=phase(r,b,P);return `<span class="sg ${P.human?"hu":""} ${c}" title="${esc(t)}"></span><span class="sgl">${esc(P.lab)}</span>`}).join("")}</div>
   <div class="st ${c}" style="margin:.3em 0 .6em">${esc(t)}</div>${bar(b)}
   <div class="facts">${acts}</div>
+  ${f.qwen&&b.bloque.length?`<h3>${b.publie?"Avant de republier":"Avant de publier"}</h3><ul>${b.bloque.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`:""}
   ${rel.length?`<h3>Relectures</h3><ul>${rel.map(x=>`<li>${x}</li>`).join("")}</ul>`:""}
   <h3>Détail des étapes</h3><table class="ft">${rows}</table>
   <div class="id" style="margin-top:.6em">Dossier : travail/output/${esc(id)}</div>`}
 
-$("go").onclick=()=>{if(confirm("Lancer les lots en continu (scripts/lancer_lots.sh) ? Ils traitent tout le corpus, hors de la file du tableau ; « tout arrêter » les arrête."))act("lancer",null)};$("stop").onclick=()=>act("arreter",null);
+$("go").onclick=async()=>{if(await confirmer("Lancer les lots en continu (scripts/lancer_lots.sh) ? Ils traitent tout le corpus, hors de la file du tableau ; « tout arrêter » les arrête."))act("lancer",null)};$("stop").onclick=()=>act("arreter",null);
 $("add").onclick=()=>act("ajouter_prets",null,{n:+$("addn").value});
 $("q").oninput=render;$("f").onchange=render;
 document.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{asc=key===th.dataset.k?!asc:true;key=th.dataset.k;render()});
@@ -1031,6 +1073,7 @@ fetch("/catalogue").then(r=>r.json()).then(j=>{R=j;for(const r of R)if(r.doc_id&
 window.addEventListener("hashchange",()=>{const m=location.hash.match(/^#livre=(.+)$/);if(m&&decodeURIComponent(m[1])!==FID)fiche(decodeURIComponent(m[1]))});
 $("fiche").addEventListener("close",()=>{if(FID&&!$("fiche").open){FID=null;history.replaceState(null,"",location.pathname)}});  // Échap
 </script></html>"""
+PAGE = dialogues.installer(PAGE)
 
 
 class Handler(BaseHTTPRequestHandler):

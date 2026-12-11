@@ -35,6 +35,7 @@ from chemins import OUTPUT, ROOT
 sys.path.insert(0, str(ROOT / "vendor" / "LADAS2TEI"))
 from ladas2tei.tei import build_tei  # noqa: E402
 
+from apply_norm import correspondances  # noqa: E402
 from memory import last_decisions  # noqa: E402
 from qwen_norm import orig_text  # noqa: E402
 from tei_segments import T, excluded, segment_tree  # noqa: E402
@@ -177,6 +178,7 @@ def controler(doc_id: str) -> list[str]:
                                       + " ; ".join(autres[:3]))
     decisions = last_decisions(d / "norm" / "decisions.jsonl")
     couvert = textes_decides(list(new.values()), decisions)
+    rattachees = correspondances(ancien, new, set(decisions))
     perdues = []
     for key, dec in decisions.items():
         if dec["decision"].startswith("auto") or key in new.values() or key not in par_texte:
@@ -184,6 +186,8 @@ def controler(doc_id: str) -> list[str]:
         if any(sans_cesure(key) in sans_cesure(c) for c in couvert):
             continue  # phrase redécoupée (passage mis en vers…) dont chaque morceau a sa décision
         proche = new.get(par_texte[key])
+        if key in rattachees:
+            continue
         if proche and difflib.SequenceMatcher(None, key, proche, autojunk=False).ratio() >= 0.9:
             continue  # rattachée à la prochaine TEI (apply_norm.rattacher)
         perdues.append(f"décision perdue : {key[:90]!r}")

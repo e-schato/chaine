@@ -94,6 +94,10 @@ def main():
     if args.exemples:
         from exemples_norm import Bank
         bank = Bank.load()
+    # livre dont vous avez déjà relu la normalisation : les phrases nouvelles vous seront toutes montrées
+    from memory import last_decisions
+    reprise = bool(done) and any(not d["decision"].startswith("auto")
+                                 for d in last_decisions(out.with_name("decisions.jsonl")).values())
     n = 0
     with out.open("a", encoding="utf-8") as fh:
         for seg_id, orig, reg, cert in segments(args.id):
@@ -110,6 +114,8 @@ def main():
             text = (res.text if hasattr(res, "text") else res).strip().splitlines()
             rec = {"seg_id": seg_id, "orig": orig, "reg": reg, "cert": cert,
                    "qwen": text[0].strip() if text else "", "secs": round(time.time() - t, 2)}
+            if reprise:
+                rec["reprise"] = True
             if trace is not None:
                 rec["exemples"] = len(trace["exemples"]) + len(trace["glossaire"])
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")

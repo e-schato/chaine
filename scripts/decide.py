@@ -32,6 +32,7 @@ from urllib.parse import urlparse
 from lxml import etree
 from PIL import Image
 
+import dialogues
 import apply_decisions
 import batch
 from fichiers import replace_book_rows, write_text
@@ -175,7 +176,29 @@ def build_cases(doc_id: str, mem: Memory | None = None) -> list[dict]:
                       "pairs": [list(p) for p in pairs], "auto": auto,
                       "hints": [h for p in rest if mem and (h := mem.hint(p))],
                       "refused": [f"{s} → {t}" for s, t in refused]})
+    claude = claude_lignes(doc_id)  # propositions et doutes de Claude : ils remplacent ceux de Qwen sur la ligne
+    if claude:
+        wc = {lid: r["wc"] for lid, r in run.items()}
+        pris = {c["line_id"] for c in claude if c["line_id"] in boxes}
+        cases = [{"line_id": c["line_id"], "page": c["page"], "wc": wc.get(c["line_id"], "–"), "ocr": c["ocr"],
+                  "proposal": c["proposal"], "cut": [], "pairs": [list(p) for p in reading_pairs(c["ocr"], c["proposal"])],
+                  "auto": None, "hints": [f"Claude : {c['note']}"] if c.get("note") else [], "refused": [],
+                  "src": "claude", "lot": c["lot"]} for c in claude if c["line_id"] in boxes] \
+            + [c for c in cases if c["line_id"] not in pris]
     return cases
+
+
+def claude_lignes(doc_id: str) -> list[dict]:
+    """Lignes sur lesquelles Claude propose une lecture ou a un doute (qwen/claude_ocr.jsonl, claude_norm.import_ocr)."""
+    path = OUTPUT / doc_id / "qwen" / "claude_ocr.jsonl"
+    return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()] if path.exists() else []
+
+
+def tranchees(cases: list[dict], done: dict) -> dict:
+    """Décisions qui comptent pour ces cas : une proposition de Claude est à trancher même si vous aviez déjà
+    décidé de la ligne avant lui."""
+    lots = {c["line_id"]: c["lot"] for c in cases if c.get("lot")}
+    return {k: d for k, d in done.items() if k not in lots or d.get("lot") == lots[k]}
 
 
 PAGE = """<!doctype html><html lang="fr"><meta charset="utf-8"><title>Décisions — __ID__</title>
@@ -200,23 +223,27 @@ kbd{border:1px solid #bbb;border-radius:3px;padding:0 .3em;font-size:13px}
 body{transition:background .2s}body.tranche{background:#f1f8f1}
 </style>
 __NAV__
+<div id="fini" hidden><p><b>Toutes les lignes sont tranchées.</b> <span id="finimsg"></span></p>
+<p class="btns"><button class="ok" id="finir">Livre terminé</button> <button id="revoir">Revoir les décisions</button></p></div>
+<div id="cas">
 <div class="bar"><span id="pos"></span><span id="meta"></span><span id="st" class="st"></span></div>
 <div class="bar" id="mem" style="color:#7a5a00"></div>
 <img id="img">
 <div>OCR</div><div id="ocr" class="t ocr"></div>
-<div>Proposition (Qwen3.5)</div><div id="prop" class="t prop"></div>
+<div id="plab">Proposition (Qwen3.5)</div><div id="prop" class="t prop"></div>
 <div>Verdict</div><div id="verdict" class="t verdict"></div>
-<p class="btns"><button class="ok" data-k="a">Accepter Qwen (A)</button><button data-k="o">Garder l'OCR (O)</button><button data-k="e">Éditer (E)</button><button class="del" data-k="s" title="Fausse ligne (erreur de détection : ornement, tache, texte de l'autre page…) : elle sera retirée de l'ALTO et de la TEI">Supprimer la ligne (S)</button><button data-k="ArrowLeft">←</button><button data-k="ArrowRight">→</button><button data-k="n">Prochain non tranché (N)</button></p>
+<p class="btns"><button class="ok" data-k="a">Accepter (A)</button><button data-k="o">Garder l'OCR (O)</button><button data-k="e">Éditer (E)</button><button class="del" data-k="s" title="Fausse ligne (erreur de détection : ornement, tache, texte de l'autre page…) : elle sera retirée de l'ALTO et de la TEI">Supprimer la ligne (S)</button><button data-k="ArrowLeft">←</button><button data-k="ArrowRight">→</button><button data-k="n">Prochain non tranché (N)</button></p>
 <div id="ed" hidden><input id="inp"><div class="bar">Entrée : enregistrer · Échap : annuler</div></div>
 <p class="bar"><kbd>A</kbd> accepter <kbd>O</kbd> garder l'OCR <kbd>E</kbd> éditer <kbd>S</kbd> supprimer la ligne (erreur de détection)
 <kbd>←</kbd><kbd>→</kbd> naviguer sans trancher <kbd>N</kbd> prochain cas non tranché · <span id="done"></span></p>
+</div>
 <p class="bar"><button id="apply">Appliquer à l'ALTO ce qui est tranché</button><span id="applied"></span></p>
 <p class="bar"><button id="finish">Livre terminé : lancer la TEI et sa normalisation</button><span id="finished"></span></p>
 <p class="bar" id="info" style="color:#7a5a00"></p>
 <script>
-const post=async u=>{let r;try{r=await fetch(u.url||u,{method:'POST',headers:{'X-Livre':'__ID__'},body:u.body})}catch(e){alert('Le serveur ne répond pas (tableau de bord fermé ?) : rien n’a été enregistré. Relancez-le, puis rechargez cette page.');throw e}
- if(r.status===409){alert('Cette page est restée ouverte sur « __ID__ », mais l’interface sert maintenant un autre livre. Rien n’a été enregistré : rouvrez le livre depuis le tableau de bord.');throw new Error('autre livre')}
- if(!r.ok){alert('Erreur '+r.status+' du serveur : rien n’a été enregistré.');throw new Error(r.status)}return r};
+const post=async u=>{let r;try{r=await fetch(u.url||u,{method:'POST',headers:{'X-Livre':'__ID__'},body:u.body})}catch(e){avertir('Le serveur ne répond pas (tableau de bord fermé ?) : rien n’a été enregistré. Relancez-le, puis rechargez cette page.');throw e}
+ if(r.status===409){avertir('Cette page est restée ouverte sur « __ID__ », mais l’interface sert maintenant un autre livre. Rien n’a été enregistré : rouvrez le livre depuis le tableau de bord.');throw new Error('autre livre')}
+ if(!r.ok){avertir('Erreur '+r.status+' du serveur : rien n’a été enregistré.');throw new Error(r.status)}return r};
 let C=[],D={},i=0;
 const LAB={accept:'Acceptée',ocr_kept:'OCR gardé',edit:'Éditée',auto_accept:'Acceptée par la mémoire',auto_reject:'Refusée par la mémoire',delete:'Ligne supprimée (erreur de détection)'};
 const $=id=>document.getElementById(id);
@@ -229,17 +256,18 @@ function diff(a,b){a=a.normalize('NFC').split(' ');b=b.normalize('NFC').split(' 
 function show(){if(!C.length){$('pos').textContent='Aucun cas.';return}
  const c=C[i],d=D[c.line_id],[o,p]=diff(c.ocr,c.proposal);
  $('pos').textContent=`${i+1} / ${C.length}`;$('meta').textContent=`page ${c.page} · WC ${c.wc}`;
- $('mem').textContent=[...c.hints.map(h=>'mémoire : '+h),...c.refused.map(r=>'déjà refusée, retirée : '+r),
+ $('mem').textContent=[...c.hints.map(h=>h.startsWith('Claude')?h:'mémoire : '+h),...c.refused.map(r=>'déjà refusée, retirée : '+r),
   ...(c.cut||[]).map(r=>'ligne voisine, retiré : « '+r+' »')].join(' · ');
+ $('plab').textContent=c.src==='claude'?(c.ocr===c.proposal?'Doute de Claude (pas de proposition)':'Proposition (Claude)'):'Proposition (Qwen3.5)';
  $('img').src='img/'+c.line_id;$('ocr').innerHTML=o;$('prop').innerHTML=p;
  $('st').textContent=d?'tranché':'pas encore tranché';$('st').className='st '+(d?d.decision:'');
  const v=$('verdict');document.body.classList.toggle('tranche',!!d);
  if(d){v.className='t verdict v-'+d.decision;v.innerHTML=`<span class="lab">${LAB[d.decision]}</span>${esc(d.decision==='delete'?c.ocr:d.text)}`}
  else{v.className='t verdict';v.textContent='Pas encore tranché : A, O ou E pour trancher, flèches pour passer'}
  $('done').textContent=`${Object.keys(D).length} décidées (dont ${Object.values(D).filter(d=>d.decision.startsWith('auto')).length} par la mémoire)`;$('ed').hidden=true}
-async function save(decision,text){const c=C[i];const r={line_id:c.line_id,page:c.page,decision,ocr:c.ocr,text,pairs:c.pairs};
+async function save(decision,text){const c=C[i];const r={line_id:c.line_id,page:c.page,decision,ocr:c.ocr,text,pairs:c.pairs,lot:c.lot||undefined};
  await post({url:'decide',body:JSON.stringify(r)});D[c.line_id]=r;show()}  // on reste sur le cas : le verdict s'affiche
-document.addEventListener('keydown',e=>{if(!$('ed').hidden){if(e.key==='Enter'){save('edit',$('inp').value.trim())}
+document.addEventListener('keydown',e=>{if($('cas').hidden)return;if(!$('ed').hidden){if(e.key==='Enter'){save('edit',$('inp').value.trim())}
  else if(e.key==='Escape'){$('ed').hidden=true}return}
  const k=e.key.toLowerCase(),c=C[i];
  if(k==='a')save('accept',c.proposal);else if(k==='o')save('ocr_kept',c.ocr);else if(k==='s')save('delete','');
@@ -247,26 +275,29 @@ document.addEventListener('keydown',e=>{if(!$('ed').hidden){if(e.key==='Enter'){
  else if(k==='n'){const j=C.findIndex((x,m)=>m>i&&!D[x.line_id]);const j0=j>=0?j:C.findIndex(x=>!D[x.line_id]);if(j0>=0){i=j0;show()}}
  else if(e.key==='ArrowRight'&&i<C.length-1){i++;show()}else if(e.key==='ArrowLeft'&&i>0){i--;show()}});
 $('finish').onclick=async()=>{const left=C.filter(c=>!D[c.line_id]).length;
- if(!confirm(`Noter ce livre comme terminé ?${left?` (${left} cas non tranchés garderont l’OCR)`:''}\nLes décisions sont reportées dans l’ALTO ; le lot fera ensuite la TEI normalisée et sa relecture par Qwen.`))return;
+ if(!await confirmer(`Noter ce livre comme terminé ?${left?` (${left} cas non tranchés garderont l’OCR)`:''}\nLes décisions sont reportées dans l’ALTO ; le lot fera ensuite la TEI normalisée et sa relecture par Qwen.`))return;
  const r=await (await post('finish')).json();
- $('finished').textContent=`Livre noté terminé : ${r.changed} lignes modifiées dans l’ALTO. `+({lancée:'TEI et relecture de la normalisation lancées (une heure environ pour 100 pages).',lot:'Le lot qwen en cours fera la TEI et la relecture de la normalisation.','en cours':'Un calcul tourne déjà sur ce livre ; il fera la suite.'}[r.suite]||(r.suite||'').replace('file : ','Tableau de bord : '));$('finish').blur()};
+ $('finished').textContent=`Livre noté terminé : ${r.changed} lignes modifiées dans l’ALTO. `+({lancée:'TEI et relecture de la normalisation lancées (une heure environ pour 100 pages).',lot:'Le lot qwen en cours fera la TEI et la relecture de la normalisation.','en cours':'Un calcul tourne déjà sur ce livre ; il fera la suite.'}[r.suite]||(r.suite||'').replace('file : ','Tableau de bord : '));$('finimsg').textContent=$('finished').textContent;$('finir').hidden=true;$('finish').blur()};
+$('finir').onclick=()=>$('finish').onclick();$('revoir').onclick=()=>{$('fini').hidden=true;$('cas').hidden=false};
 const press=k=>document.dispatchEvent(new KeyboardEvent('keydown',{key:k}));
-document.querySelectorAll('.btns button').forEach(b=>b.onclick=()=>{b.blur();press(b.dataset.k)});
+document.querySelectorAll('.btns button[data-k]').forEach(b=>b.onclick=()=>{b.blur();press(b.dataset.k)});
 $('apply').onclick=async()=>{$('applied').textContent='…';const r=await (await post('apply')).json();
  $('applied').textContent=`${r.changed} lignes modifiées dans l'ALTO (${r.decided} décisions reportées)`;$('apply').blur()};
 fetch('cases').then(r=>r.json()).then(j=>{C=j.cases;D=j.decisions;i=Math.max(0,C.findIndex(c=>!D[c.line_id]));
  if(j.finished)$('finished').textContent='Livre noté terminé le '+j.finished+'. Une nouvelle décision le rouvre (TEI et normalisation seront refaites).';
  const left=C.filter(c=>!D[c.line_id]).length;
- $('info').textContent=(j.qwen_running?'Relecture Qwen encore en cours sur ce livre : rechargez la page plus tard pour voir les nouvelles lignes. ':'')
-   +(left?'':'Tout est tranché pour l’instant.');show()});
+ $('info').textContent=(j.qwen_running?'Relecture Qwen encore en cours sur ce livre : rechargez la page plus tard pour voir les nouvelles lignes. ':'');
+ show();if(C.length&&!left&&!j.qwen_running){$('cas').hidden=true;$('fini').hidden=false;
+  $('finimsg').textContent=j.finished?'Livre noté terminé le '+j.finished+'.':'Cliquez sur « Livre terminé » pour passer à la suite.';$('finir').hidden=!!j.finished}});
 </script></html>"""
+PAGE = dialogues.installer(PAGE)
 
 
 def etat(doc_id: str, mem: Memory) -> dict:
     """Avancement pour le tableau de bord : cas à trancher par vous (hors décisions d'office de la
     mémoire, sauf si vous les avez reprises) et cas déjà tranchés par vous."""
     cases = build_cases(doc_id, mem)
-    done = last_decisions(OUTPUT / doc_id / "qwen" / "decisions.jsonl")
+    done = tranchees(cases, last_decisions(OUTPUT / doc_id / "qwen" / "decisions.jsonl"))
     yours = {c["line_id"] for c in cases if c["line_id"] in done and not done[c["line_id"]]["decision"].startswith("auto")}
     mine = [c for c in cases if not c["auto"] or c["line_id"] in yours]
     return {"a_vous": len(mine), "par_vous": len(yours), "cas": len(cases)}
@@ -278,7 +309,7 @@ def prepare(doc_id: str, dec_path: Path) -> tuple[list[dict], dict, int, int]:
     mem = Memory("*/qwen/decisions.jsonl", "ocr", reading_pairs)
     mem.write_tsv()
     cases = build_cases(doc_id, mem)
-    done = last_decisions(dec_path)
+    done = tranchees(cases, last_decisions(dec_path))
     auto = [c for c in cases if c["auto"] and c["line_id"] not in done]
     with dec_path.open("a", encoding="utf-8") as fh:
         for c in auto:
@@ -350,7 +381,7 @@ def serve(doc_id: str, method: str, path: str, headers, body: bytes = b"", nav: 
                 if not bk["backfill"]:
                     ecrire_exemples(doc_id, dec_path, bk["boxes"])
                     bk["backfill"] = True
-                decisions = load(dec_path) if dec_path.exists() else {}
+                decisions = tranchees(cases, load(dec_path) if dec_path.exists() else {})
             finished = batch.load_state(doc_id).get("fait", {}).get(batch.HUMAN, "")[:16]
             return 200, js, json.dumps({"cases": cases, "decisions": decisions, "qwen_running": qwen_running(doc_id),
                                         "finished": finished}, ensure_ascii=False).encode()

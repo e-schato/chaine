@@ -11,6 +11,9 @@ si elles sont déjà faites : rejouer(doc_id) les réapplique après toute rég�
   deplacer   {ligne, vers}            la ligne passe dans une autre zone (rangée selon sa hauteur)
   fusionner  {bloc, dans}             toutes les lignes de la zone passent dans l'autre ; la zone disparaît
   ordre      {bloc, avant}            la zone passe avant une autre dans l'ordre de lecture (lettrines…)
+  supprimer  {bloc}                   la zone et ses lignes sont retirées
+  cadre      {bloc, box}              cadre de la zone [x, y, largeur, hauteur], s'il suit mal le texte (pas de
+                                      bouton : fait par Claude à la demande)
 
 « Annuler » rétablit la page d'avant la dernière opération (copie gardée dans mise_en_page/annuler/) et
 retire cette opération du journal. Après des corrections, la TEI est à refaire (bouton du tableau).
@@ -29,6 +32,7 @@ from pathlib import Path
 from lxml import etree
 from PIL import Image
 
+import dialogues
 import batch
 from chemins import OUTPUT
 from fichiers import read_jsonl, write_xml
@@ -146,9 +150,18 @@ def _vider(bloc):
 
 
 def _ranger(bloc, ligne):
-    """Met la ligne dans la zone, à sa place selon la hauteur."""
+    """Met la ligne dans la zone, à sa place selon la hauteur ; à même hauteur (« Signé,   TARDIEV. »),
+    de gauche à droite."""
     ligne.getparent().remove(ligne)
-    suiv = next((l for l in bloc.iter(f"{ALTO}TextLine") if _f(l, "VPOS") > _f(ligne, "VPOS")), None)
+
+    def apres(l):
+        dy = _f(l, "VPOS") - _f(ligne, "VPOS")
+        cote_a_cote = (_f(l, "HPOS") >= _f(ligne, "HPOS") + _f(ligne, "WIDTH")
+                       or _f(ligne, "HPOS") >= _f(l, "HPOS") + _f(l, "WIDTH"))
+        if cote_a_cote and abs(dy) < min(_f(l, "HEIGHT"), _f(ligne, "HEIGHT")) / 2:
+            return _f(l, "HPOS") > _f(ligne, "HPOS")
+        return dy > 0
+    suiv = next((l for l in bloc.iter(f"{ALTO}TextLine") if apres(l)), None)
     if suiv is not None:
         suiv.addprevious(ligne)
     else:
@@ -228,6 +241,18 @@ def appliquer(tree, op: dict) -> bool:
             return False
         b.getparent().remove(b)
         return True
+    if o == "cadre":
+        b = B.get(op["bloc"])
+        box = [str(int(v)) for v in op["box"]]
+        cles = ("HPOS", "VPOS", "WIDTH", "HEIGHT")
+        if b is None or [b.get(k) for k in cles] == box:
+            return False
+        for k, v in zip(cles, box):
+            b.set(k, v)
+        s = b.find(f"{ALTO}Shape")
+        if s is not None:  # le polygone d'origine contredirait le nouveau cadre
+            b.remove(s)
+        return True
     raise ValueError(f"opération inconnue : {o}")
 
 
@@ -247,6 +272,9 @@ def rejouer(doc_id: str, page: int | None = None) -> int:
     for p, ops in sorted(par_page.items()):
         if page is not None and p != page:
             continue
+        # un cadre refait ensuite par une autre correction (ligne déplacée…) ne doit pas revenir
+        ops = [op for i, op in enumerate(ops) if op["op"] != "cadre"
+               or not any(op["bloc"] in x.get("cadres_refaits", []) for x in ops[i + 1:])]
         path = page_path(doc_id, p)
         if not path.exists():
             continue
@@ -268,8 +296,16 @@ def faire(doc_id: str, op: dict) -> bool:
     tree = etree.parse(str(path))
     avant = path.read_bytes()
     uniques(tree)
+    cles = ("HPOS", "VPOS", "WIDTH", "HEIGHT")
+    cadres = {i: [b.get(k) for k in cles] for i, b in _blocs(tree).items()}
     if not appliquer(tree, op):
         return False
+    if op["op"] != "cadre":
+        apres = _blocs(tree)
+        poses = {x["bloc"] for x in journal(doc_id) if x["op"] == "cadre" and x["page"] == op["page"]}
+        refaits = sorted(i for i in poses if i in apres and cadres.get(i) != [apres[i].get(k) for k in cles])
+        if refaits:
+            op["cadres_refaits"] = refaits
     d = dossier(doc_id)
     (d / "annuler").mkdir(parents=True, exist_ok=True)
     n = len(journal(doc_id))
@@ -440,3 +476,4 @@ def serve(doc_id: str, method: str, path: str, headers, body: bytes = b"", nav: 
 
 PAGE = (Path(__file__).with_name("mise_en_page.html")).read_text(encoding="utf-8") \
     if Path(__file__).with_name("mise_en_page.html").exists() else "<p>mise_en_page.html manquant</p>"
+PAGE = dialogues.installer(PAGE)
