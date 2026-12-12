@@ -674,3 +674,13 @@ def test_case_qwen_a_cote_de_mise_en_page_terminee():
     import mise_en_page
     assert 'id="qwen"' in mise_en_page.PAGE and "Normalisation avec Qwen" in mise_en_page.PAGE
     assert "qwen_norm_non" in mise_en_page.PAGE and "qwen_norm_oui" in mise_en_page.PAGE
+
+
+def test_accepter_garde_la_correction_de_claude_pas_qwen():
+    """2026-12-12 (responsedvpevple00mill) : sur une ligne déjà corrigée par Claude, « A » prenait la lecture de Qwen."""
+    import decide
+    cas = {c["line_id"]: c for c in decide.build_cases("responsedvpevple00mill")}
+    c = cas.get("eSc_line_6a5ecf97")
+    if c is None:  # livre absent ou déjà tranché : rien à vérifier
+        return
+    assert c["proposal"] == "Dieu Treſ-Catholique," and "Corrigée par Claude" in c["hints"][0]

@@ -185,6 +185,14 @@ def build_cases(doc_id: str, mem: Memory | None = None) -> list[dict]:
                   "auto": None, "hints": [f"Claude : {c['note']}"] if c.get("note") else [], "refused": [],
                   "src": "claude", "lot": c["lot"]} for c in claude if c["line_id"] in boxes] \
             + [c for c in cases if c["line_id"] not in pris]
+    # Ligne déjà corrigée par Claude ou depuis la normalisation (src) : « Accepter » doit garder cette correction,
+    # pas la lecture de Qwen (2026-12-12 : 14 corrections de Claude remplacées par les erreurs de Qwen)
+    faites = last_decisions(qdir / "decisions.jsonl") if (qdir / "decisions.jsonl").exists() else {}
+    for c in cases:
+        f = faites.get(c["line_id"])
+        if c.get("src") != "claude" and f and f.get("src") and f["decision"] == "edit" and f["text"] != c["proposal"]:
+            c["hints"] = [f"Corrigée par Claude (lisible sur l'image) ; Qwen lisait : {c['proposal']}"] + c["hints"]
+            c["proposal"], c["pairs"] = f["text"], [list(p) for p in reading_pairs(c["ocr"], f["text"])]
     return cases
 
 
