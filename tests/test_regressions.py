@@ -708,3 +708,13 @@ def test_zone_de_texte_resserree_sur_la_reclame_et_le_folio():
     assert haut == 182 and bas == 1818 and p.find(M.ALTO + "Shape") is None
     assert haut < 170 + 40 and bas > 1750 + 45  # les lignes restent dans leur zone
     assert not M.resserrer(t)  # rien de plus à faire
+
+
+def test_tei_et_normalisation_avant_l_ocr_dans_la_file(tmp_path, monkeypatch):
+    """2026-12-12 : les livres qui attendent leur TEI et leur normalisation passent avant l'OCR des nouveaux."""
+    import tableau
+    monkeypatch.setattr(tableau, "QUEUE", tmp_path / "file.json")
+    ocr = "images,ocr,lettrines,qwen,tei,qwen_norm"
+    tableau.write_queue({"courant": None, "attente": [{"id": "a", "steps": ocr}, {"id": "b", "steps": "tei,qwen_norm"},
+                                                     {"id": "c", "steps": ocr}, {"id": "d", "steps": "tei"}]})
+    assert [j["id"] for j in tableau.read_queue()["attente"]] == ["b", "d", "a", "c"]

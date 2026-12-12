@@ -497,7 +497,16 @@ def read_queue() -> dict:
     return {"courant": q.get("courant"), "attente": q.get("attente", [])}
 
 
+def priorite(job: dict) -> int:
+    """TEI et normalisation (vos relectures en attendent le résultat) passent avant l'OCR d'un nouveau livre
+    (demandé le 2026-12-12) ; à priorité égale, l'ordre d'arrivée est gardé."""
+    if job["id"] in SPECIAL:
+        return 1
+    return 1 if {"images", "ocr", "lettrines", "qwen"} & set(job["steps"].split(",")) else 0
+
+
 def write_queue(q: dict) -> None:
+    q["attente"] = sorted(q["attente"], key=priorite)  # tri stable
     QUEUE.parent.mkdir(parents=True, exist_ok=True)
     tmp = QUEUE.with_name(QUEUE.name + ".part")
     tmp.write_text(json.dumps(q, ensure_ascii=False, indent=1))
