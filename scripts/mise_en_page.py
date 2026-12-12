@@ -136,6 +136,47 @@ def uniques(tree) -> bool:
     return change
 
 
+BORDS = ("QuireMarksZone", "NumberingZone", "RunningTitleZone")  # petites zones en haut ou en bas de page
+
+
+def resserrer(tree) -> bool:
+    """Une zone de texte (MainZone-…) qui déborde sur une réclame, une signature, un folio ou un titre courant
+    est resserrée sur ses lignes : son bas remonte au-dessus de la zone d'en dessous, son haut descend sous
+    celle d'au-dessus, sans qu'aucune de ses lignes n'en sorte (le centre de chaque ligne reste dedans).
+    Demandé le 2026-12-12 : les zones P descendaient un peu sous le texte et mordaient sur « A ij »."""
+    tags = etiquettes(tree)
+    cles = ("HPOS", "VPOS", "WIDTH", "HEIGHT")
+    def cadre(e):
+        return [float(e.get(k) or 0) for k in cles]
+    blocs = [(b, tags.get(b.get("TAGREFS"), "")) for b in tree.iter(f"{ALTO}TextBlock")]
+    bords = [cadre(b) for b, lab in blocs if lab in BORDS]
+    change = False
+    for b, lab in blocs:
+        if not lab.startswith("MainZone") or lab == "MainZone-DropCapital":
+            continue
+        x, y, w, h = cadre(b)
+        lignes = [cadre(l) for l in b.iter(f"{ALTO}TextLine")]
+        centres = [ly + lh / 2 for _, ly, _, lh in lignes]
+        if not centres or w * h == 0:
+            continue
+        haut, bas = y, y + h
+        for bx, by, bw, bh in bords:
+            if bw * bh == 0 or min(x + w, bx + bw) <= max(x, bx) or min(bas, by + bh) <= max(haut, by):
+                continue
+            if by + bh / 2 > (haut + bas) / 2:  # zone d'en dessous : le bas remonte
+                bas = min(bas, max(by - 2, max(centres) + 1))
+            else:  # zone d'au-dessus : le haut descend
+                haut = max(haut, min(by + bh + 2, min(centres) - 1))
+        if (haut, bas) != (y, y + h):
+            b.set("VPOS", str(int(round(haut))))
+            b.set("HEIGHT", str(int(round(bas - haut))))
+            s = b.find(f"{ALTO}Shape")
+            if s is not None:  # le polygone d'origine contredirait le nouveau cadre
+                b.remove(s)
+            change = True
+    return change
+
+
 def _blocs(tree) -> dict:
     return {b.get("ID"): b for b in tree.iter(f"{ALTO}TextBlock")}
 
@@ -269,7 +310,8 @@ def rejouer(doc_id: str, page: int | None = None) -> int:
     for op in journal(doc_id):
         par_page.setdefault(op["page"], []).append(op)
     n = 0
-    for p, ops in sorted(par_page.items()):
+    for p in sorted(set(pages(doc_id)) | set(par_page)):  # toutes les pages : resserrer() vaut partout
+        ops = par_page.get(p, [])
         if page is not None and p != page:
             continue
         # un cadre refait ensuite par une autre correction (ligne déplacée…) ne doit pas revenir
@@ -279,7 +321,7 @@ def rejouer(doc_id: str, page: int | None = None) -> int:
         if not path.exists():
             continue
         tree = etree.parse(str(path))
-        if any([uniques(tree)] + [appliquer(tree, op) for op in ops]):
+        if any([uniques(tree)] + [appliquer(tree, op) for op in ops] + [resserrer(tree)]):
             write_xml(tree, path)
             n += 1
     return n

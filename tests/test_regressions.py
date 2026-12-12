@@ -684,3 +684,27 @@ def test_accepter_garde_la_correction_de_claude_pas_qwen():
     if c is None:  # livre absent ou déjà tranché : rien à vérifier
         return
     assert c["proposal"] == "Dieu Treſ-Catholique," and "Corrigée par Claude" in c["hints"][0]
+
+
+def test_zone_de_texte_resserree_sur_la_reclame_et_le_folio():
+    """2026-12-12 : les zones P descendaient sous le texte et mordaient sur « A ij » (QuireMarksZone),
+    et leur haut sur le folio ; elles sont resserrées sans qu'aucune ligne n'en sorte."""
+    from lxml import etree
+    import mise_en_page as M
+    alto = ('<alto xmlns="http://www.loc.gov/standards/alto/ns-v4#"><Tags>'
+            '<OtherTag ID="P" LABEL="MainZone-P"/><OtherTag ID="Q" LABEL="QuireMarksZone"/>'
+            '<OtherTag ID="N" LABEL="NumberingZone"/></Tags><Layout><Page WIDTH="1000" HEIGHT="2000"><PrintSpace>'
+            '<TextBlock ID="n" TAGREFS="N" HPOS="450" VPOS="100" WIDTH="60" HEIGHT="80"/>'
+            '<TextBlock ID="p" TAGREFS="P" HPOS="100" VPOS="160" WIDTH="800" HEIGHT="1700">'
+            '<Shape><Polygon POINTS="0 0"/></Shape>'
+            '<TextLine ID="l1" HPOS="100" VPOS="170" WIDTH="800" HEIGHT="80"/>'
+            '<TextLine ID="l2" HPOS="100" VPOS="1750" WIDTH="800" HEIGHT="90"/></TextBlock>'
+            '<TextBlock ID="q" TAGREFS="Q" HPOS="600" VPOS="1820" WIDTH="150" HEIGHT="90"/>'
+            '</PrintSpace></Page></Layout></alto>')
+    t = etree.ElementTree(etree.fromstring(alto))
+    assert M.resserrer(t)
+    p = next(b for b in t.iter(M.ALTO + "TextBlock") if b.get("ID") == "p")
+    haut, bas = int(p.get("VPOS")), int(p.get("VPOS")) + int(p.get("HEIGHT"))
+    assert haut == 182 and bas == 1818 and p.find(M.ALTO + "Shape") is None
+    assert haut < 170 + 40 and bas > 1750 + 45  # les lignes restent dans leur zone
+    assert not M.resserrer(t)  # rien de plus à faire
